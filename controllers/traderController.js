@@ -8,9 +8,11 @@ const { Op } = require('sequelize');
 const QRCode = require('qrcode');
 const { sendPushNotification } = require('../utils/sendPushNotification');
 
+// ─── Cloudinary-backed upload helper (from middleware/upload.js) ────
+const upload = require('../middleware/upload');
+const { uploadToCloudinary, ROOT_FOLDER } = upload;
+
 // ─── Helper: create in-app notification + send push ────────────────
-// Delegates to the shared helper so we don't duplicate logic.
-// Kept the same name/signature so nothing else in this file breaks.
 const { notifyUser } = require('./notificationController');
 
 const createNotification = async (userId, title, message, data = {}) => {
@@ -75,7 +77,14 @@ exports.createProduct = async (req, res) => {
       return res.status(400).json({ error: 'Price must be a positive number' });
     }
 
-    const imagePaths = files.map((f) => `/uploads/${f.filename}`);
+    // ─── Upload to Cloudinary instead of /uploads/... ───────────────
+    const imagePaths = [];
+    for (const file of files) {
+      const result = await uploadToCloudinary(file.buffer, {
+        folder: `${ROOT_FOLDER}/products`,
+      });
+      imagePaths.push(result.secure_url);
+    }
 
     let categoryId = null;
     if (category_id) {
@@ -97,7 +106,7 @@ exports.createProduct = async (req, res) => {
 
     res.status(201).json({ message: 'Product created', product });
   } catch (err) {
-    console.error(err);
+    console.error('createProduct error:', err);
     res.status(500).json({ error: err.message });
   }
 };
@@ -164,6 +173,7 @@ exports.updateProduct = async (req, res) => {
     }
     if (is_active !== undefined) product.is_active = is_active;
 
+    // ─── Preserve existing URLs, upload new files to Cloudinary ─────
     let finalImages = [];
     if (existing_images) {
       try {
@@ -171,13 +181,18 @@ exports.updateProduct = async (req, res) => {
         if (Array.isArray(parsed)) finalImages = parsed;
       } catch (_) {}
     }
-    finalImages = [...finalImages, ...files.map((f) => `/uploads/${f.filename}`)];
+    for (const file of files) {
+      const result = await uploadToCloudinary(file.buffer, {
+        folder: `${ROOT_FOLDER}/products`,
+      });
+      finalImages.push(result.secure_url);
+    }
     product.images = finalImages;
 
     await product.save();
     res.json(product);
   } catch (err) {
-    console.error(err);
+    console.error('updateProduct error:', err);
     res.status(500).json({ error: err.message });
   }
 };
@@ -327,7 +342,6 @@ exports.updateOrderStatus = async (req, res) => {
 
     await transaction.commit();
 
-    // ── Notification (+ push) ────────────────────────────────────
     const title = `Order #${order.id} updated`;
     const message = `Your order status is now: ${status.replace('_', ' ').toUpperCase()}`;
     await createNotification(order.customer_id, title, message, {
@@ -374,7 +388,6 @@ exports.assignAgent = async (req, res) => {
       });
     }
 
-    // ── Notify the agent that they've been assigned ──────────────
     await createNotification(
       agent_id,
       `New delivery assigned`,
@@ -495,7 +508,6 @@ exports.getNearbyTraders = async (req, res) => {
       include: [{ model: TraderProfile, required: false }],
     });
 
-    // 1. Category filter (soft match: trims whitespace, case-insensitive)
     let filtered = traders;
     if (category) {
       const catLower = String(category).toLowerCase().trim();
@@ -507,7 +519,6 @@ exports.getNearbyTraders = async (req, res) => {
       });
     }
 
-    // 2. Compute distance for those with GPS
     const withDistance = filtered.map((t) => {
       const plain = t.toJSON();
       const coords = plain.TraderProfile?.coordinates;
@@ -523,14 +534,12 @@ exports.getNearbyTraders = async (req, res) => {
       return { ...plain, distance };
     });
 
-    // 3. Mark which are within radius — DON'T exclude them anymore
     const withFlag = withDistance.map((t) => {
       const withinRadius =
         t.distance !== null && t.distance <= maxRadius;
       return { ...t, withinRadius };
     });
 
-    // 4. Sort
     if (sort === 'distance') {
       withFlag.sort((a, b) => {
         const da = a.distance === null ? Infinity : a.distance;
