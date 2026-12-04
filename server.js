@@ -1,5 +1,6 @@
 // ════════════════════════════════════════════════════════════════════════
 //  UMUCURUZI — Unified Backend (App + Admin) on one port
+//  Images → Cloudinary
 // ════════════════════════════════════════════════════════════════════════
 const express = require('express');
 const cors = require('cors');
@@ -10,6 +11,8 @@ const fs = require('fs');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const multer = require('multer');
+const { Readable } = require('stream');
+const cloudinary = require('cloudinary').v2;
 const { Op } = require('sequelize');
 require('dotenv').config();
 
@@ -44,37 +47,77 @@ app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
 app.use(morgan('dev'));
 
-// ─── Uploads folder (shared by both server sections) ────────────────
-const uploadDir = path.join(__dirname, 'uploads');
-if (!fs.existsSync(uploadDir)) {
-  fs.mkdirSync(uploadDir, { recursive: true });
+// ════════════════════════════════════════════════════════════════════
+//  CLOUDINARY CONFIG
+// ════════════════════════════════════════════════════════════════════
+cloudinary.config({
+  cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+  api_key:    process.env.CLOUDINARY_API_KEY,
+  api_secret: process.env.CLOUDINARY_API_SECRET,
+  secure:     true,
+});
+
+const CLOUDINARY_ROOT_FOLDER = process.env.CLOUDINARY_FOLDER || 'umucuruzi';
+
+// Fail loudly at boot if creds are missing (helps catch deploy mistakes early)
+if (
+  !process.env.CLOUDINARY_CLOUD_NAME ||
+  !process.env.CLOUDINARY_API_KEY ||
+  !process.env.CLOUDINARY_API_SECRET
+) {
+  console.warn('⚠️  Cloudinary credentials are missing. /api/admin/upload will fail.');
 }
 
-// ─── Multer setup (used by admin upload endpoint) ───────────────────
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => cb(null, uploadDir),
-  filename: (req, file, cb) => {
-    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1e9);
-    cb(null, file.fieldname + '-' + uniqueSuffix + path.extname(file.originalname));
-  },
-});
+// ════════════════════════════════════════════════════════════════════
+//  MULTER — memory storage (buffer → stream → Cloudinary)
+// ════════════════════════════════════════════════════════════════════
 const upload = multer({
-  storage,
+  storage: multer.memoryStorage(),
   limits: { fileSize: 20 * 1024 * 1024 }, // 20 MB
+  fileFilter: (req, file, cb) => {
+    if (!file.mimetype || !file.mimetype.startsWith('image/')) {
+      return cb(new Error('Only image files are allowed'));
+    }
+    cb(null, true);
+  },
 });
 
-// ─── Serve /uploads with explicit CORS headers ──────────────────────
-app.use(
-  '/uploads',
-  (req, res, next) => {
-    res.header('Access-Control-Allow-Origin', '*');
-    res.header('Access-Control-Allow-Methods', 'GET, OPTIONS');
-    res.header('Access-Control-Allow-Headers', 'Content-Type');
-    if (req.method === 'OPTIONS') return res.sendStatus(200);
-    next();
-  },
-  express.static(uploadDir)
-);
+// ─── Reusable Cloudinary upload helper ──────────────────────────────
+//    Kept here so admin route uses it, and can be extracted to
+//    utils/cloudinary.js later for reuse in other route files.
+const uploadToCloudinary = (buffer, options = {}) => {
+  return new Promise((resolve, reject) => {
+    const stream = cloudinary.uploader.upload_stream(
+      {
+        folder: options.folder || `${CLOUDINARY_ROOT_FOLDER}/admin`,
+        resource_type: 'image',
+        overwrite: false,
+        ...options,
+      },
+      (error, result) => (error ? reject(error) : resolve(result))
+    );
+    Readable.from(buffer).pipe(stream);
+  });
+};
+
+// ════════════════════════════════════════════════════════════════════
+//  LEGACY /uploads — still serves pre-migration local files (if any)
+//  Safe to delete this block once all old URLs are migrated.
+// ════════════════════════════════════════════════════════════════════
+const legacyUploadDir = path.join(__dirname, 'uploads');
+if (fs.existsSync(legacyUploadDir)) {
+  app.use(
+    '/uploads',
+    (req, res, next) => {
+      res.header('Access-Control-Allow-Origin', '*');
+      res.header('Access-Control-Allow-Methods', 'GET, OPTIONS');
+      res.header('Access-Control-Allow-Headers', 'Content-Type');
+      if (req.method === 'OPTIONS') return res.sendStatus(200);
+      next();
+    },
+    express.static(legacyUploadDir)
+  );
+}
 
 // ════════════════════════════════════════════════════════════════════
 //  DEBUG ENDPOINT (public — remove in production if you want)
@@ -190,13 +233,48 @@ app.post('/api/admin/login', async (req, res) => {
 // ════════════════════════════════════════════════════════════════════
 app.use('/api/admin', authMiddleware);
 
-// ─── Image Upload ───────────────────────────────────────────────────
-app.post('/api/admin/upload', upload.single('image'), (req, res) => {
-  if (!req.file) {
-    return res.status(400).json({ error: 'No file uploaded' });
+// ─── Image Upload → Cloudinary ──────────────────────────────────────
+app.post('/api/admin/upload', (req, res, next) => {
+  upload.single('image')(req, res, (err) => {
+    if (err) return next(err);
+    next();
+  });
+}, async (req, res) => {
+  if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
+
+  try {
+    const result = await uploadToCloudinary(req.file.buffer, {
+      folder: `${CLOUDINARY_ROOT_FOLDER}/admin`,
+      // Optional: auto-optimize
+      // transformation: [{ quality: 'auto', fetch_format: 'auto' }],
+    });
+
+    res.json({
+      url: result.secure_url,       // ← save this in your DB
+      public_id: result.public_id,  // ← keep for future deletion
+      format: result.format,
+      width: result.width,
+      height: result.height,
+      bytes: result.bytes,
+    });
+  } catch (err) {
+    console.error('Cloudinary upload error:', err);
+    res.status(500).json({ error: err.message || 'Upload failed' });
   }
-  const fileUrl = `/uploads/${req.file.filename}`;
-  res.json({ url: fileUrl });
+});
+
+// ─── Delete image from Cloudinary (optional but useful) ─────────────
+app.delete('/api/admin/upload', async (req, res) => {
+  try {
+    const { public_id } = req.body;
+    if (!public_id) return res.status(400).json({ error: 'public_id required' });
+
+    const result = await cloudinary.uploader.destroy(public_id);
+    res.json(result);
+  } catch (err) {
+    console.error('Cloudinary delete error:', err);
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // ─── Basic Stats ────────────────────────────────────────────────────
@@ -397,7 +475,6 @@ app.put('/api/admin/settings', async (req, res) => {
 //  ADMIN — ANALYTICS
 // ════════════════════════════════════════════════════════════════════
 
-// ─── Overview Stats ─────────────────────────────────────────────────
 app.get('/api/admin/analytics/overview', async (req, res) => {
   try {
     const totalUsers = await User.count();
@@ -430,7 +507,6 @@ app.get('/api/admin/analytics/overview', async (req, res) => {
   }
 });
 
-// ─── Orders over time ───────────────────────────────────────────────
 app.get('/api/admin/analytics/orders-over-time', async (req, res) => {
   try {
     const { period = 'day' } = req.query;
@@ -458,7 +534,6 @@ app.get('/api/admin/analytics/orders-over-time', async (req, res) => {
   }
 });
 
-// ─── Revenue over time ──────────────────────────────────────────────
 app.get('/api/admin/analytics/revenue-over-time', async (req, res) => {
   try {
     const { period = 'day' } = req.query;
@@ -487,7 +562,6 @@ app.get('/api/admin/analytics/revenue-over-time', async (req, res) => {
   }
 });
 
-// ─── Top products ───────────────────────────────────────────────────
 app.get('/api/admin/analytics/top-products', async (req, res) => {
   try {
     const { limit = 5 } = req.query;
@@ -510,7 +584,6 @@ app.get('/api/admin/analytics/top-products', async (req, res) => {
   }
 });
 
-// ─── Product categories distribution (bug fixed) ────────────────────
 app.get('/api/admin/analytics/categories-distribution', async (req, res) => {
   try {
     const results = await Product.findAll({
@@ -530,7 +603,6 @@ app.get('/api/admin/analytics/categories-distribution', async (req, res) => {
   }
 });
 
-// ─── Recent orders ──────────────────────────────────────────────────
 app.get('/api/admin/analytics/recent-orders', async (req, res) => {
   try {
     const orders = await Order.findAll({
@@ -549,7 +621,6 @@ app.get('/api/admin/analytics/recent-orders', async (req, res) => {
   }
 });
 
-// ─── Orders by hour ─────────────────────────────────────────────────
 app.get('/api/admin/analytics/orders-by-hour', async (req, res) => {
   try {
     const results = await Order.findAll({
@@ -573,18 +644,17 @@ app.get('/api/admin/analytics/orders-by-hour', async (req, res) => {
   }
 });
 
+// ════════════════════════════════════════════════════════════════════
+//  MAIN APP ROUTES
+// ════════════════════════════════════════════════════════════════════
 app.get(
   '/api/trader/business-categories',
   require('./controllers/traderController').getBusinessCategories
 );
 
-app.use('/api', require('./routes'));
-// ════════════════════════════════════════════════════════════════════
-//  MAIN APP ROUTES (from original server.js)
-// ════════════════════════════════════════════════════════════════════
+app.use('/api', require('./routes'));                          // mounts /auth, /products, /markets, /reviews, /trader, /users, /cart, /orders, /loyalty, /delivery, /notifications, /promo, /admin(nested)
 app.use('/api/categories', require('./routes/categoryRoutes'));
 app.use('/api/ads', require('./routes/adRoutes'));
-app.use('/api', require('./routes'));                          // mounts /auth, /products, /markets, /reviews, /trader, /users, /cart, /orders, /loyalty, /delivery, /notifications, /promo, /admin(nested)
 app.use('/api/users', require('./routes/userRoutes'));
 app.use('/api/markets', require('./routes/marketRoutes'));
 app.use('/api/loyalty', require('./routes/loyaltyRoutes'));
@@ -600,7 +670,11 @@ app.get('/', (req, res) => res.send('Umucuruzi API is running'));
 // ════════════════════════════════════════════════════════════════════
 app.use((err, req, res, next) => {
   console.error('Error:', err);
+
   if (err.name === 'MulterError') {
+    return res.status(400).json({ error: err.message });
+  }
+  if (err.message === 'Only image files are allowed') {
     return res.status(400).json({ error: err.message });
   }
   res.status(500).json({ error: err.message || 'Internal Server Error' });
@@ -617,7 +691,8 @@ sequelize.sync({ alter: false })
       console.log(`📌 Admin Signup:   http://localhost:${PORT}/api/admin/signup`);
       console.log(`📌 Admin Login:    http://localhost:${PORT}/api/admin/login`);
       console.log(`📌 Image Upload:   http://localhost:${PORT}/api/admin/upload`);
-      console.log(`📁 Uploads folder: ${uploadDir}`);
+      console.log(`☁️  Cloudinary:    ${process.env.CLOUDINARY_CLOUD_NAME || '⚠️ NOT CONFIGURED'}`);
+      console.log(`📂 Cloud folder:  ${CLOUDINARY_ROOT_FOLDER}`);
     });
   })
   .catch((err) => console.error('DB connection failed:', err));
