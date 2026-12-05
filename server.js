@@ -138,6 +138,81 @@ app.post('/api/debug-login', async (req, res) => {
 });
 
 // ════════════════════════════════════════════════════════════════════
+//  🚨 ONE-OFF PASSWORD RESET — DIGITALHUB TRADER
+// ════════════════════════════════════════════════════════════════════
+// Account details from the DB dump:
+//   id       = 38
+//   username = DIGITALHUB
+//   role     = trader
+//   email    = sibomanadieumerci0@gmail.com
+//   phone    = 0791726682
+//
+// Usage:
+//   POST /api/reset-digitalhub
+//   Body (JSON): { "newPassword": "YourNewStrongPassword123!" }
+//
+// 🔒 SECURITY: This is PUBLIC. Delete it after resetting once,
+//    or uncomment the x-admin-secret guard below.
+// ════════════════════════════════════════════════════════════════════
+app.post('/api/reset-digitalhub', async (req, res) => {
+  try {
+    // (Optional) Uncomment to require a secret header:
+    // if (req.headers['x-admin-secret'] !== process.env.ADMIN_SECRET) {
+    //   return res.status(403).json({ success: false, error: 'Forbidden' });
+    // }
+
+    const { newPassword } = "Merci@2003";
+
+    if (!newPassword || typeof newPassword !== 'string') {
+      return res.status(400).json({
+        success: false,
+        error: 'Body must be JSON: { "newPassword": "..." }',
+      });
+    }
+    if (newPassword.length < 6) {
+      return res.status(400).json({
+        success: false,
+        error: 'Password must be at least 6 characters.',
+      });
+    }
+
+    const trader = await User.findOne({ where: { username: 'DIGITALHUB' } });
+    if (!trader) {
+      return res.status(404).json({
+        success: false,
+        error: 'No user with username "DIGITALHUB" found.',
+      });
+    }
+
+    const newHash = await bcrypt.hash(newPassword, 10);
+    await trader.update({ password_hash: newHash });
+
+    console.log(
+      `[reset-digitalhub] Password reset for user id=${trader.id} at ${new Date().toISOString()}`,
+    );
+
+    return res.json({
+      success: true,
+      message: '✅ Password reset successfully.',
+      user: {
+        id: trader.id,
+        username: trader.username,
+        full_name: trader.full_name,
+        email: trader.email,
+        phone: trader.phone,
+        role: trader.role,
+      },
+    });
+  } catch (err) {
+    console.error('[reset-digitalhub] error:', err);
+    return res.status(500).json({
+      success: false,
+      error: err.message || 'Internal server error',
+    });
+  }
+});
+
+// ════════════════════════════════════════════════════════════════════
 //  ADMIN — JWT utilities + auth middleware
 // ════════════════════════════════════════════════════════════════════
 const signToken = (user) => {
@@ -712,6 +787,7 @@ async function ensurePushTokenColumn() {
       console.log(`☁️  Cloudinary:    ${process.env.CLOUDINARY_CLOUD_NAME || '⚠️ NOT CONFIGURED'}`);
       console.log(`📂 Cloud folder:  ${CLOUDINARY_ROOT_FOLDER}`);
       console.log(`🔔 Push:           ready (tokens stored in users.push_token)`);
+      console.log(`🔑 Reset DIGITALHUB: POST http://localhost:${PORT}/api/reset-digitalhub`);
     });
   } catch (err) {
     console.error('❌ Startup failed:', err);
