@@ -59,7 +59,6 @@ cloudinary.config({
 
 const CLOUDINARY_ROOT_FOLDER = process.env.CLOUDINARY_FOLDER || 'umucuruzi';
 
-// Fail loudly at boot if creds are missing (helps catch deploy mistakes early)
 if (
   !process.env.CLOUDINARY_CLOUD_NAME ||
   !process.env.CLOUDINARY_API_KEY ||
@@ -73,7 +72,7 @@ if (
 // ════════════════════════════════════════════════════════════════════
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 20 * 1024 * 1024 }, // 20 MB
+  limits: { fileSize: 20 * 1024 * 1024 },
   fileFilter: (req, file, cb) => {
     if (!file.mimetype || !file.mimetype.startsWith('image/')) {
       return cb(new Error('Only image files are allowed'));
@@ -82,9 +81,6 @@ const upload = multer({
   },
 });
 
-// ─── Reusable Cloudinary upload helper ──────────────────────────────
-//    Kept here so admin route uses it, and can be extracted to
-//    utils/cloudinary.js later for reuse in other route files.
 const uploadToCloudinary = (buffer, options = {}) => {
   return new Promise((resolve, reject) => {
     const stream = cloudinary.uploader.upload_stream(
@@ -102,7 +98,6 @@ const uploadToCloudinary = (buffer, options = {}) => {
 
 // ════════════════════════════════════════════════════════════════════
 //  LEGACY /uploads — still serves pre-migration local files (if any)
-//  Safe to delete this block once all old URLs are migrated.
 // ════════════════════════════════════════════════════════════════════
 const legacyUploadDir = path.join(__dirname, 'uploads');
 if (fs.existsSync(legacyUploadDir)) {
@@ -120,7 +115,7 @@ if (fs.existsSync(legacyUploadDir)) {
 }
 
 // ════════════════════════════════════════════════════════════════════
-//  DEBUG ENDPOINT (public — remove in production if you want)
+//  DEBUG ENDPOINT
 // ════════════════════════════════════════════════════════════════════
 app.post('/api/debug-login', async (req, res) => {
   try {
@@ -176,7 +171,7 @@ const authMiddleware = async (req, res, next) => {
 };
 
 // ════════════════════════════════════════════════════════════════════
-//  ADMIN — PUBLIC ROUTES (must be declared BEFORE the authMiddleware line)
+//  ADMIN — PUBLIC ROUTES
 // ════════════════════════════════════════════════════════════════════
 app.post('/api/admin/signup', async (req, res) => {
   try {
@@ -229,7 +224,7 @@ app.post('/api/admin/login', async (req, res) => {
 });
 
 // ════════════════════════════════════════════════════════════════════
-//  ADMIN — PROTECTED ROUTES (everything below requires a valid JWT)
+//  ADMIN — PROTECTED ROUTES
 // ════════════════════════════════════════════════════════════════════
 app.use('/api/admin', authMiddleware);
 
@@ -245,13 +240,11 @@ app.post('/api/admin/upload', (req, res, next) => {
   try {
     const result = await uploadToCloudinary(req.file.buffer, {
       folder: `${CLOUDINARY_ROOT_FOLDER}/admin`,
-      // Optional: auto-optimize
-      // transformation: [{ quality: 'auto', fetch_format: 'auto' }],
     });
 
     res.json({
-      url: result.secure_url,       // ← save this in your DB
-      public_id: result.public_id,  // ← keep for future deletion
+      url: result.secure_url,
+      public_id: result.public_id,
       format: result.format,
       width: result.width,
       height: result.height,
@@ -263,7 +256,6 @@ app.post('/api/admin/upload', (req, res, next) => {
   }
 });
 
-// ─── Delete image from Cloudinary (optional but useful) ─────────────
 app.delete('/api/admin/upload', async (req, res) => {
   try {
     const { public_id } = req.body;
@@ -474,7 +466,6 @@ app.put('/api/admin/settings', async (req, res) => {
 // ════════════════════════════════════════════════════════════════════
 //  ADMIN — ANALYTICS
 // ════════════════════════════════════════════════════════════════════
-
 app.get('/api/admin/analytics/overview', async (req, res) => {
   try {
     const totalUsers = await User.count();
@@ -652,7 +643,7 @@ app.get(
   require('./controllers/traderController').getBusinessCategories
 );
 
-app.use('/api', require('./routes'));                          // mounts /auth, /products, /markets, /reviews, /trader, /users, /cart, /orders, /loyalty, /delivery, /notifications, /promo, /admin(nested)
+app.use('/api', require('./routes'));
 app.use('/api/categories', require('./routes/categoryRoutes'));
 app.use('/api/ads', require('./routes/adRoutes'));
 app.use('/api/users', require('./routes/userRoutes'));
@@ -681,10 +672,37 @@ app.use((err, req, res, next) => {
 });
 
 // ════════════════════════════════════════════════════════════════════
+//  ✨ NEW — Auto-ensure push_token column exists
+//  Runs once per boot. Idempotent. Safe in production.
+// ════════════════════════════════════════════════════════════════════
+async function ensurePushTokenColumn() {
+  try {
+    const [rows] = await sequelize.query(
+      "SHOW COLUMNS FROM users LIKE 'push_token'"
+    );
+
+    if (rows.length === 0) {
+      await sequelize.query(
+        "ALTER TABLE users ADD COLUMN push_token VARCHAR(255) NULL DEFAULT NULL"
+      );
+      console.log('✅ push_token column added to users');
+    } else {
+      console.log('✅ push_token column already exists');
+    }
+  } catch (err) {
+    // Do NOT crash the app — push is optional, but log loudly
+    console.error('⚠️  Could not ensure push_token column:', err.message);
+  }
+}
+
+// ════════════════════════════════════════════════════════════════════
 //  START SERVER
 // ════════════════════════════════════════════════════════════════════
-sequelize.sync({ alter: false })
-  .then(() => {
+(async () => {
+  try {
+    await sequelize.sync({ alter: false });
+    await ensurePushTokenColumn();   // ⬅️ NEW: ensures column exists
+
     app.listen(PORT, () => {
       console.log(`🚀 Unified Server running on port ${PORT}`);
       console.log(`📱 App API:        http://localhost:${PORT}/api`);
@@ -693,6 +711,10 @@ sequelize.sync({ alter: false })
       console.log(`📌 Image Upload:   http://localhost:${PORT}/api/admin/upload`);
       console.log(`☁️  Cloudinary:    ${process.env.CLOUDINARY_CLOUD_NAME || '⚠️ NOT CONFIGURED'}`);
       console.log(`📂 Cloud folder:  ${CLOUDINARY_ROOT_FOLDER}`);
+      console.log(`🔔 Push:           ready (tokens stored in users.push_token)`);
     });
-  })
-  .catch((err) => console.error('DB connection failed:', err));
+  } catch (err) {
+    console.error('❌ Startup failed:', err);
+    process.exit(1);
+  }
+})();
