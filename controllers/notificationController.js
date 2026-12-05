@@ -42,11 +42,13 @@ const notifyUser = async (
     });
 
     // ── 2. Send push (best-effort) ──
+    // ✅ Always deep-link to the notifications page in the app.
     sendPushNotification(userId, title, message, {
       notificationId: notif.id,
       type,              // ✅ drives deep-link routing in app/_layout.tsx
       related_type,      // ✅
       related_id,        // ✅
+      url: '/notifications',  // ✅ NEW — opens notifications page on tap
       ...data,           // extra context (orderId, promoCode, etc.)
     }).catch((e) => console.warn('[notifyUser] push error:', e.message));
 
