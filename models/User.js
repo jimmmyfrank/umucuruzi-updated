@@ -11,7 +11,10 @@ module.exports = (sequelize, DataTypes) => {
     google_id: { type: DataTypes.STRING(255), unique: true },
     referral_code: { type: DataTypes.STRING(20), unique: true, allowNull: false },
     referred_by: { type: DataTypes.INTEGER, references: { model: 'users', key: 'id' } },
-    is_active: { type: DataTypes.BOOLEAN, defaultValue: true }
+    is_active: { type: DataTypes.BOOLEAN, defaultValue: true },
+
+    // ⬇️ NEW — Expo push token
+    push_token: { type: DataTypes.STRING(255), allowNull: true, defaultValue: null },
   }, {
     tableName: 'users',
     timestamps: true,
