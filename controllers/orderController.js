@@ -1,21 +1,14 @@
 const {
   Order, OrderItem, Product, User, TraderProfile, DeliveryAssignment,
-  Loyalty, Notification, CartItem, PromoCode, PromoCodeUsage,
+  Loyalty, CartItem, PromoCode, PromoCodeUsage,
   ReferralReward, sequelize
 } = require('../models');
 const { Op } = require('sequelize');
+const events = require('../services/notificationEvents');
 
 // Minimum loyalty points required for a customer to redeem ANY promo code.
 // Set to 0 to allow everyone.
 const MIN_LOYALTY_POINTS_FOR_PROMO = 1;
-
-const createNotification = async (userId, title, message) => {
-  try {
-    await Notification.create({ user_id: userId, type: 'push', title, message });
-  } catch (err) {
-    console.error('Error creating notification:', err);
-  }
-};
 
 // ─────────────────────────────────────────────────────────────────────
 //  Promo helpers
@@ -180,6 +173,7 @@ exports.createOrder = async (req, res) => {
 
     const orders = [];
     const promo_errors = [];
+    const pendingNotifs = [];   // ✅ queue notifications for post-commit
 
     for (const traderId of Object.keys(grouped)) {
       const items = grouped[traderId];
@@ -245,21 +239,24 @@ exports.createOrder = async (req, res) => {
         );
       }
 
-      // ── Notify trader ──
-      await Notification.create({
-        user_id: traderId,
-        type: 'push',
-        title: 'New Order',
-        message:
-          `You have a new order from ${req.user.full_name}` +
-          (promo ? ` — promo ${promo.code} (-${discountAmount} RWF)` : '')
-      }, { transaction });
+      // ✅ Queue notification (fires after commit)
+      pendingNotifs.push({
+        order: order.toJSON(),
+        customerName: req.user.full_name,
+        promoCode: promo ? promo.code : null,
+        discountAmount: promo ? discountAmount : null,
+      });
 
       orders.push(order);
     }
 
     await CartItem.destroy({ where: { user_id: req.user.id }, transaction });
     await transaction.commit();
+
+    // ── Fire pushes AFTER commit (best-effort, never throws) ──
+    for (const p of pendingNotifs) {
+      await events.orderPlaced(p.order, p.customerName, p.promoCode, p.discountAmount);
+    }
 
     return res.status(201).json({ orders, promo_errors });
   } catch (err) {
@@ -368,8 +365,6 @@ exports.trackOrder = async (req, res) => {
 
 // ─────────────────────────────────────────────────────────────────────
 //  PUT /orders/:id/confirm  — customer confirms receipt
-//  Awards loyalty points AND (on the referred user's first delivered
-//  order) awards a referral bonus to whoever referred them.
 // ─────────────────────────────────────────────────────────────────────
 exports.confirmDelivery = async (req, res) => {
   const transaction = await sequelize.transaction();
@@ -421,22 +416,18 @@ exports.confirmDelivery = async (req, res) => {
 
     // ═════════════════════════════════════════════════════════════
     //  REFERRAL REWARD
-    //  Fire exactly once, on the referred customer's first delivered
-    //  order. Idempotent via the referral_rewards unique check.
     // ═════════════════════════════════════════════════════════════
+    const pendingNotifs = [];   // ✅ queue post-commit pushes
+
     try {
       const customer = await User.findByPk(customerId, { transaction });
 
       if (customer?.referred_by) {
-        // Count delivered orders for this customer (including the one we
-        // just set above, but inside this same transaction it sees the
-        // updated row because the UPDATE ran on this transaction).
         const deliveredCount = await Order.count({
           where: { customer_id: customerId, order_status: 'delivered' },
           transaction
         });
 
-        // First delivered order → reward referrer once
         if (deliveredCount === 1) {
           const alreadyRewarded = await ReferralReward.findOne({
             where: {
@@ -462,31 +453,16 @@ exports.confirmDelivery = async (req, res) => {
               { transaction }
             );
 
-            await Notification.create(
-              {
-                user_id: customer.referred_by,
-                type: 'push',
-                title: '🎉 Referral reward earned!',
-                message:
-                  `You earned ${REFERRAL_POINTS} loyalty points because someone you referred completed their first order.`,
-                is_read: false,
-                created_at: new Date()
-              },
-              { transaction }
-            );
-
-            await Notification.create(
-              {
-                user_id: customerId,
-                type: 'push',
-                title: 'Welcome bonus applied 🎁',
-                message:
-                  'Your first order is complete. Thanks for joining Umucuruzi!',
-                is_read: false,
-                created_at: new Date()
-              },
-              { transaction }
-            );
+            // ✅ Queue referral notifications (fire after commit)
+            pendingNotifs.push({
+              kind: 'referral',
+              userId: customer.referred_by,
+              points: REFERRAL_POINTS,
+            });
+            pendingNotifs.push({
+              kind: 'welcome',
+              userId: customerId,
+            });
           }
         }
       }
@@ -495,20 +471,23 @@ exports.confirmDelivery = async (req, res) => {
       console.warn('Referral reward failed:', refErr.message);
     }
 
-    await Notification.create({
-      user_id: order.trader_id,
-      type: 'push',
-      title: 'Order Confirmed',
-      message: `Order #${order.id} has been confirmed as received by the customer.`
-    }, { transaction });
+    // Snapshot for post-commit use
+    const orderSnapshot = order.toJSON();
+    const traderId = order.trader_id;
 
     await transaction.commit();
 
-    await createNotification(
-      customerId,
-      'Loyalty Points Earned! 🎉',
-      `You earned ${pointsToAdd} loyalty points from order #${order.id}`
-    );
+    // ── Fire pushes AFTER commit (best-effort) ──
+    await events.orderConfirmed(orderSnapshot, traderId);
+    await events.loyaltyPointsEarned(customerId, orderSnapshot.id, pointsToAdd);
+
+    for (const n of pendingNotifs) {
+      if (n.kind === 'referral') {
+        await events.referralRewardEarned(n.userId, n.points);
+      } else if (n.kind === 'welcome') {
+        await events.welcomeBonusApplied(n.userId);
+      }
+    }
 
     return res.json({
       message: 'Order confirmed successfully',
@@ -562,7 +541,7 @@ exports.getTraderOrders = async (req, res) => {
   }
 };
 
-// GET /orders/promo-codes — list trader's codes with stats
+// GET /orders/promo-codes
 exports.getTraderPromoCodes = async (req, res) => {
   try {
     const codes = await PromoCode.findAll({
@@ -596,7 +575,7 @@ exports.getTraderPromoCodes = async (req, res) => {
   }
 };
 
-// GET /orders/promo-codes/:id/usages — usage history for one code
+// GET /orders/promo-codes/:id/usages
 exports.getPromoCodeUsages = async (req, res) => {
   try {
     const promo = await PromoCode.findOne({
