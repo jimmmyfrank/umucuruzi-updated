@@ -13,23 +13,41 @@ const { sendPushNotification } = require('../utils/sendPushNotification');
  *   await notifyUser(order.customer_id, {
  *     title: 'Order #12 updated',
  *     message: 'Your order is now READY',
- *     data: { orderId: 12 },
+ *     related_type: 'order',
+ *     related_id: 12,
+ *     data: { type: 'order', orderId: 12 },
  *   });
  */
-const notifyUser = async (userId, { title, message, type = 'push', data = {} } = {}) => {
+const notifyUser = async (
+  userId,
+  {
+    title,
+    message,
+    type = 'push',
+    related_type = null,
+    related_id = null,
+    data = {},
+  } = {}
+) => {
   try {
+    // ── 1. Persist to notifications table ──
     const notif = await Notification.create({
       user_id: userId,
       type,
       title: title || null,
       message: message || '',
+      related_type,      // ✅ NEW
+      related_id,        // ✅ NEW
       is_read: false,
     });
 
-    // Push (best-effort — user may have no token)
+    // ── 2. Send push (best-effort) ──
     sendPushNotification(userId, title, message, {
       notificationId: notif.id,
-      ...data,
+      type,              // ✅ drives deep-link routing in app/_layout.tsx
+      related_type,      // ✅
+      related_id,        // ✅
+      ...data,           // extra context (orderId, promoCode, etc.)
     }).catch((e) => console.warn('[notifyUser] push error:', e.message));
 
     return notif;
@@ -153,7 +171,8 @@ exports.sendTestPush = async (req, res) => {
     const notif = await notifyUser(req.user.id, {
       title: 'Test Notification',
       message: 'This is a test push from Umucuruzi 🚀',
-      data: { kind: 'test' },
+      related_type: 'test',
+      data: { type: 'general', kind: 'test' },
     });
 
     res.json({ message: 'Test sent', notification: notif });
