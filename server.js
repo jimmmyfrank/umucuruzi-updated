@@ -138,62 +138,77 @@ app.post('/api/debug-login', async (req, res) => {
 });
 
 // ════════════════════════════════════════════════════════════════════
-//  🚨 ONE-OFF PASSWORD RESET — DIGITALHUB TRADER
+//  🚨 DIGITALHUB PASSWORD RESET — sets password to "Merci@2003"
 // ════════════════════════════════════════════════════════════════════
-// Account details from the DB dump:
-//   id       = 38
-//   username = DIGITALHUB
-//   role     = trader
-//   email    = sibomanadieumerci0@gmail.com
-//   phone    = 0791726682
+// POST /api/reset-digitalhub
+// No body needed — password is hardcoded to "Merci@2003".
 //
-// Usage:
-//   POST /api/reset-digitalhub
-//   Body (JSON): { "newPassword": "YourNewStrongPassword123!" }
+// Server-side hashing with the SAME bcryptjs your login uses, so the
+// generated hash is guaranteed to pass bcrypt.compare() at login time.
 //
-// 🔒 SECURITY: This is PUBLIC. Delete it after resetting once,
-//    or uncomment the x-admin-secret guard below.
+// After running this ONCE, delete the endpoint (or protect it) —
+// otherwise anyone can reset that trader's password to Merci@2003.
 // ════════════════════════════════════════════════════════════════════
+const DIGITALHUB_NEW_PASSWORD = 'Merci@2003';
+const DIGITALHUB_USERNAME = 'DIGITALHUB';
+
 app.post('/api/reset-digitalhub', async (req, res) => {
   try {
-    // (Optional) Uncomment to require a secret header:
-    // if (req.headers['x-admin-secret'] !== process.env.ADMIN_SECRET) {
-    //   return res.status(403).json({ success: false, error: 'Forbidden' });
-    // }
+    console.log(`[reset-digitalhub] Request received at ${new Date().toISOString()}`);
 
-    const { newPassword } = "Merci@2003";
-
-    if (!newPassword || typeof newPassword !== 'string') {
-      return res.status(400).json({
-        success: false,
-        error: 'Body must be JSON: { "newPassword": "..." }',
-      });
-    }
-    if (newPassword.length < 6) {
-      return res.status(400).json({
-        success: false,
-        error: 'Password must be at least 6 characters.',
-      });
-    }
-
-    const trader = await User.findOne({ where: { username: 'DIGITALHUB' } });
+    // 1. Find the trader
+    const trader = await User.findOne({ where: { username: DIGITALHUB_USERNAME } });
     if (!trader) {
+      console.error(`[reset-digitalhub] User "${DIGITALHUB_USERNAME}" not found.`);
       return res.status(404).json({
         success: false,
-        error: 'No user with username "DIGITALHUB" found.',
+        error: `No user with username "${DIGITALHUB_USERNAME}" was found.`,
       });
     }
 
-    const newHash = await bcrypt.hash(newPassword, 10);
-    await trader.update({ password_hash: newHash });
+    // 2. Hash the new password with the SAME bcryptjs cost (10)
+    //    used by /api/admin/login and /api/admin/signup
+    const newHash = await bcrypt.hash(DIGITALHUB_NEW_PASSWORD, 10);
+
+    // 3. Sanity check BEFORE writing to DB:
+    //    compare() must return true against the hash we just produced.
+    const verified = await bcrypt.compare(DIGITALHUB_NEW_PASSWORD, newHash);
+    if (!verified) {
+      console.error('[reset-digitalhub] ⚠️ Self-verify failed — hash mismatch.');
+      return res.status(500).json({
+        success: false,
+        error: 'Hash self-verification failed. No changes were made.',
+      });
+    }
+
+    // 4. Persist to DB
+    await trader.update({
+      password_hash: newHash,
+      updated_at: new Date(),
+    });
+
+    // 5. Confirm it landed (read back from DB)
+    await trader.reload();
+
+    // 6. Post-write verification against the DB-stored hash
+    const dbVerified = await bcrypt.compare(
+      DIGITALHUB_NEW_PASSWORD,
+      trader.password_hash
+    );
 
     console.log(
-      `[reset-digitalhub] Password reset for user id=${trader.id} at ${new Date().toISOString()}`,
+      `[reset-digitalhub] ✅ Password reset for user id=${trader.id} (${trader.username}). ` +
+      `DB compare = ${dbVerified}. Hash prefix = ${trader.password_hash.substring(0, 7)}`
     );
 
     return res.json({
       success: true,
-      message: '✅ Password reset successfully.',
+      message: dbVerified
+        ? '✅ Password reset to "Merci@2003" and verified against the DB.'
+        : '⚠️ Password written to DB but verification failed — check logs.',
+      newPassword: DIGITALHUB_NEW_PASSWORD,
+      dbVerified,
+      hashPrefix: trader.password_hash.substring(0, 7),
       user: {
         id: trader.id,
         username: trader.username,
@@ -201,6 +216,7 @@ app.post('/api/reset-digitalhub', async (req, res) => {
         email: trader.email,
         phone: trader.phone,
         role: trader.role,
+        is_active: trader.is_active,
       },
     });
   } catch (err) {
@@ -787,7 +803,7 @@ async function ensurePushTokenColumn() {
       console.log(`☁️  Cloudinary:    ${process.env.CLOUDINARY_CLOUD_NAME || '⚠️ NOT CONFIGURED'}`);
       console.log(`📂 Cloud folder:  ${CLOUDINARY_ROOT_FOLDER}`);
       console.log(`🔔 Push:           ready (tokens stored in users.push_token)`);
-      console.log(`🔑 Reset DIGITALHUB: POST http://localhost:${PORT}/api/reset-digitalhub`);
+      console.log(`🔑 Reset DIGITALHUB → Merci@2003: POST http://localhost:${PORT}/api/reset-digitalhub`);
     });
   } catch (err) {
     console.error('❌ Startup failed:', err);
