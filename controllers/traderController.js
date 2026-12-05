@@ -105,6 +105,34 @@ exports.createProduct = async (req, res) => {
     });
 
     res.status(201).json({ message: 'Product created', product });
+
+    // ✅ Notify all active customers about the new product (fire-and-forget)
+    (async () => {
+      try {
+        const shopName = req.user.full_name || 'A shop';
+        const customers = await User.findAll({
+          where: { role: 'customer', is_active: true },
+          attributes: ['id'],
+        });
+        await Promise.all(
+          customers.map((c) =>
+            notifyUser(c.id, {
+              title: 'New product available',
+              message: `${shopName} added: ${product.name} — ${parsedPrice.toLocaleString()} RWF`,
+              related_type: 'product',
+              related_id: product.id,
+              data: {
+                type: 'product',
+                productId: product.id,
+                url: `/product/${product.id}`, // ✅ opens product page on tap
+              },
+            }),
+          ),
+        );
+      } catch (e) {
+        console.warn('[createProduct] notify error:', e.message);
+      }
+    })();
   } catch (err) {
     console.error('createProduct error:', err);
     res.status(500).json({ error: err.message });
@@ -348,6 +376,7 @@ exports.updateOrderStatus = async (req, res) => {
       orderId: order.id,
       kind: 'order_status',
       status,
+      url: `/orders/${order.id}`, // ✅ opens order detail on tap
     });
 
     res.json({ message: 'Order status updated', order });
@@ -392,7 +421,11 @@ exports.assignAgent = async (req, res) => {
       agent_id,
       `New delivery assigned`,
       `You have been assigned to deliver order #${order.id}.`,
-      { orderId: order.id, kind: 'delivery_assigned' }
+      {
+        orderId: order.id,
+        kind: 'delivery_assigned',
+        url: `/orders/${order.id}`, // ✅ opens order detail on tap
+      },
     );
 
     res.json({ message: 'Agent assigned successfully', order });
