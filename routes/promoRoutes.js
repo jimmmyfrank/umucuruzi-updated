@@ -8,6 +8,7 @@ const {
   togglePromoCode,
   validatePromoCode,
   sendPromoCodeToLoyalCustomers, // ✅ ensure this is exported
+  promoController 
 } = require('../controllers/promoController');
 
 // Trader routes
