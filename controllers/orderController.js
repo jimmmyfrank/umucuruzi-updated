@@ -10,6 +10,10 @@ const events = require('../services/notificationEvents');
 // Set to 0 to allow everyone.
 const MIN_LOYALTY_POINTS_FOR_PROMO = 1;
 
+// Points awarded per completed (delivered) order — any delivery type.
+const LOYALTY_POINTS_PER_ORDER =
+  parseInt(process.env.LOYALTY_POINTS_PER_ORDER, 10) || 5;
+
 // ─────────────────────────────────────────────────────────────────────
 //  Promo helpers
 // ─────────────────────────────────────────────────────────────────────
@@ -19,6 +23,19 @@ const PROMO_INCLUDE = {
   attributes: ['id', 'code', 'discount_type', 'discount_value', 'description']
 };
 
+/**
+ * Validate a promo code for a trader.
+ *
+ * ✅ Loyalty gate: customer must have placed AT LEAST ONE order
+ *    with this trader (any status — pending, processing, ready,
+ *    in_transit, delivered). A single placed order is enough
+ *    to be considered "loyal".
+ *
+ *    Points are NOT required for the gate to pass — points are
+ *    earned only after delivery, but they don't gate promo
+ *    eligibility. This matches the rule:
+ *    "Customer becomes loyal after placing ANY first order."
+ */
 const validatePromoForTrader = async (rawCode, traderId, userId, transaction) => {
   if (!rawCode || !String(rawCode).trim()) {
     return { valid: false, reason: null, promo: null };
@@ -46,13 +63,14 @@ const validatePromoForTrader = async (rawCode, traderId, userId, transaction) =>
     return { valid: false, reason: 'This promo code has reached its usage limit', promo: null };
   }
 
-  // Loyalty gate
+  // ✅ Loyalty gate: at least 1 order placed with this trader (any status)
   if (MIN_LOYALTY_POINTS_FOR_PROMO > 0) {
-    const loyalty = await Loyalty.findOne({
+    const orderCount = await Order.count({
       where: { customer_id: userId, trader_id: traderId },
       transaction
     });
-    if (!loyalty || (loyalty.points || 0) < MIN_LOYALTY_POINTS_FOR_PROMO) {
+
+    if (orderCount < 1) {
       return {
         valid: false,
         reason: 'This promo code is exclusive to loyal customers of this shop',
@@ -146,6 +164,9 @@ exports.validatePromoCode = async (req, res) => {
 
 // ─────────────────────────────────────────────────────────────────────
 //  POST /orders
+//  ✅ NO loyalty points at creation.
+//  ✅ Customer becomes "loyal" (promo-eligible) after this order exists.
+//  ✅ Points will be awarded only when the order is delivered.
 // ─────────────────────────────────────────────────────────────────────
 exports.createOrder = async (req, res) => {
   const transaction = await sequelize.transaction();
@@ -239,7 +260,8 @@ exports.createOrder = async (req, res) => {
         );
       }
 
-      // ✅ Queue notification (fires after commit)
+      // ✅ NO loyalty points here — awarded later on delivery.
+
       pendingNotifs.push({
         order: order.toJSON(),
         customerName: req.user.full_name,
@@ -258,7 +280,16 @@ exports.createOrder = async (req, res) => {
       await events.orderPlaced(p.order, p.customerName, p.promoCode, p.discountAmount);
     }
 
-    return res.status(201).json({ orders, promo_errors });
+    return res.status(201).json({
+      orders,
+      promo_errors,
+      // Customer is now loyal (has placed ≥ 1 order) — but 0 points yet.
+      is_loyal_customer: true,
+      loyalty: {
+        points_earned: 0,
+        note: 'Points will be awarded when the order is delivered.',
+      },
+    });
   } catch (err) {
     await transaction.rollback();
     console.error('createOrder error:', err);
@@ -365,6 +396,10 @@ exports.trackOrder = async (req, res) => {
 
 // ─────────────────────────────────────────────────────────────────────
 //  PUT /orders/:id/confirm  — customer confirms receipt
+//  ✅ Loyalty points awarded HERE, only when the order becomes
+//     'delivered' for the first time, and for ANY delivery type
+//     (direct / pickup / delivery).
+//  ✅ Referral reward also fires here (first ever delivered order).
 // ─────────────────────────────────────────────────────────────────────
 exports.confirmDelivery = async (req, res) => {
   const transaction = await sequelize.transaction();
@@ -372,14 +407,13 @@ exports.confirmDelivery = async (req, res) => {
     const { id: orderId } = req.params;
     const customerId = req.user.id;
 
+    // Accept any status that is still confirmable, and be idempotent
+    // if the order was already marked delivered elsewhere (e.g. agent).
     const order = await Order.findOne({
       where: {
         id: orderId,
         customer_id: customerId,
-        [Op.or]: [
-          { delivery_type: 'delivery', order_status: 'in_transit' },
-          { delivery_type: { [Op.ne]: 'delivery' }, order_status: 'ready' }
-        ]
+        order_status: { [Op.in]: ['pending', 'processing', 'ready', 'in_transit', 'delivered'] }
       },
       transaction
     });
@@ -389,40 +423,52 @@ exports.confirmDelivery = async (req, res) => {
       return res.status(404).json({ error: 'Order not found, or not in a confirmable state' });
     }
 
-    await order.update({ order_status: 'delivered' }, { transaction });
+    const alreadyDelivered = order.order_status === 'delivered';
 
-    if (order.delivery_type === 'delivery') {
-      const assignment = await DeliveryAssignment.findOne({
-        where: { order_id: order.id },
+    if (!alreadyDelivered) {
+      await order.update({ order_status: 'delivered' }, { transaction });
+
+      if (order.delivery_type === 'delivery') {
+        const assignment = await DeliveryAssignment.findOne({
+          where: { order_id: order.id },
+          transaction
+        });
+        if (assignment) await assignment.update({ status: 'delivered' }, { transaction });
+      }
+    }
+
+    // ═════════════════════════════════════════════════════════════
+    //  ✅ LOYALTY POINTS — awarded on COMPLETION only
+    //  Runs once per order (guarded by alreadyDelivered flag).
+    //  Applies to ANY delivery type.
+    // ═════════════════════════════════════════════════════════════
+    let pointsToAdd = 0;
+    if (!alreadyDelivered) {
+      let loyalty = await Loyalty.findOne({
+        where: { customer_id: customerId, trader_id: order.trader_id },
         transaction
       });
-      if (assignment) await assignment.update({ status: 'delivered' }, { transaction });
+      if (!loyalty) {
+        loyalty = await Loyalty.create(
+          { customer_id: customerId, trader_id: order.trader_id, points: 0 },
+          { transaction }
+        );
+      }
+      pointsToAdd = LOYALTY_POINTS_PER_ORDER;
+      loyalty.points = (loyalty.points || 0) + pointsToAdd;
+      loyalty.last_order_date = new Date();
+      await loyalty.save({ transaction });
     }
 
-    // ── Loyalty points ──
-    let loyalty = await Loyalty.findOne({
-      where: { customer_id: customerId, trader_id: order.trader_id },
-      transaction
-    });
-    if (!loyalty) {
-      loyalty = await Loyalty.create(
-        { customer_id: customerId, trader_id: order.trader_id, points: 0 },
-        { transaction }
-      );
-    }
-    const pointsToAdd = parseInt(process.env.LOYALTY_POINTS_PER_ORDER, 10) || 5;
-    loyalty.points += pointsToAdd;
-    await loyalty.save({ transaction });
-
     // ═════════════════════════════════════════════════════════════
-    //  REFERRAL REWARD
+    //  REFERRAL REWARD (first ever delivered order)
     // ═════════════════════════════════════════════════════════════
-    const pendingNotifs = [];   // ✅ queue post-commit pushes
+    const pendingNotifs = [];
 
     try {
       const customer = await User.findByPk(customerId, { transaction });
 
-      if (customer?.referred_by) {
+      if (customer?.referred_by && !alreadyDelivered) {
         const deliveredCount = await Order.count({
           where: { customer_id: customerId, order_status: 'delivered' },
           transaction
@@ -453,7 +499,6 @@ exports.confirmDelivery = async (req, res) => {
               { transaction }
             );
 
-            // ✅ Queue referral notifications (fire after commit)
             pendingNotifs.push({
               kind: 'referral',
               userId: customer.referred_by,
@@ -467,7 +512,6 @@ exports.confirmDelivery = async (req, res) => {
         }
       }
     } catch (refErr) {
-      // Never let referral logic break the order confirmation
       console.warn('Referral reward failed:', refErr.message);
     }
 
@@ -478,8 +522,12 @@ exports.confirmDelivery = async (req, res) => {
     await transaction.commit();
 
     // ── Fire pushes AFTER commit (best-effort) ──
-    await events.orderConfirmed(orderSnapshot, traderId);
-    await events.loyaltyPointsEarned(customerId, orderSnapshot.id, pointsToAdd);
+    if (!alreadyDelivered) {
+      await events.orderConfirmed(orderSnapshot, traderId);
+      if (pointsToAdd > 0) {
+        await events.loyaltyPointsEarned(customerId, orderSnapshot.id, pointsToAdd);
+      }
+    }
 
     for (const n of pendingNotifs) {
       if (n.kind === 'referral') {
@@ -490,8 +538,11 @@ exports.confirmDelivery = async (req, res) => {
     }
 
     return res.json({
-      message: 'Order confirmed successfully',
-      order_status: order.order_status
+      message: alreadyDelivered
+        ? 'Order already confirmed'
+        : 'Order confirmed successfully',
+      order_status: order.order_status,
+      points_awarded: pointsToAdd,
     });
   } catch (err) {
     await transaction.rollback();
