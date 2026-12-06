@@ -150,8 +150,10 @@ exports.validatePromoCode = async (req, res) => {
   }
 };
 
-// ─── Send promo code to all loyal customers ──────────────────────────
-exports.sendPromoCodeToLoyalCustomers = async (req, res) => {
+// ═══════════════════════════════════════════════════════════════════
+//  SHARED HELPER — send promo to a list of customer ids
+// ═══════════════════════════════════════════════════════════════════
+const _sendPromoToCustomers = async (req, res, { audience }) => {
   const transaction = await sequelize.transaction();
   try {
     const promoId = req.params.id;
@@ -167,28 +169,40 @@ exports.sendPromoCodeToLoyalCustomers = async (req, res) => {
       return res.status(404).json({ error: 'Promo code not found' });
     }
 
-    // 2. Find loyal customers (completed at least one delivered order)
-    const loyalCustomers = await Order.findAll({
-      attributes: ['customer_id'],
-      where: {
-        trader_id: traderId,
-        order_status: 'delivered',
-      },
-      group: ['customer_id'],
-      raw: true,
-      transaction,
-    });
+    // 2. Determine recipients based on `audience`
+    let customerIds = [];
 
-    if (loyalCustomers.length === 0) {
-      await transaction.rollback();
-      return res
-        .status(400)
-        .json({ error: 'No loyal customers found for this trader' });
+    if (audience === 'loyal') {
+      const loyalCustomers = await Order.findAll({
+        attributes: ['customer_id'],
+        where: { trader_id: traderId, order_status: 'delivered' },
+        group: ['customer_id'],
+        raw: true,
+        transaction,
+      });
+      customerIds = loyalCustomers.map((o) => o.customer_id);
+    } else {
+      // audience === 'all' — every active customer
+      const allCustomers = await User.findAll({
+        attributes: ['id'],
+        where: { role: 'customer', is_active: true },
+        raw: true,
+        transaction,
+      });
+      customerIds = allCustomers.map((u) => u.id);
     }
 
-    const customerIds = loyalCustomers.map((o) => o.customer_id);
+    if (customerIds.length === 0) {
+      await transaction.rollback();
+      return res.status(400).json({
+        error:
+          audience === 'loyal'
+            ? 'No loyal customers found for this trader'
+            : 'No active customers found',
+      });
+    }
 
-    // 3. Look up trader name for a friendly message
+    // 3. Trader name for a friendly message
     const trader = await User.findByPk(traderId, {
       attributes: ['id', 'full_name', 'username'],
       transaction,
@@ -196,22 +210,25 @@ exports.sendPromoCodeToLoyalCustomers = async (req, res) => {
     const traderName =
       trader?.full_name || trader?.username || 'a shop you love';
 
-    // 4. Build the human-readable discount string
+    // 4. Human-readable discount text
     const discountText =
       promo.discount_type === 'percentage'
         ? `${promo.discount_value}% off`
         : `${promo.discount_value} RWF off`;
     const endDateText = new Date(promo.end_date).toLocaleDateString();
 
-    // 5. Create notifications attached to the trader for deep-linking
+    const title = `🎉 Special promo from ${traderName}`;
+    const message =
+      `You have a promo code from ${traderName}: ${promo.code}. ` +
+      `${discountText} on your next order. Valid until ${endDateText}. ` +
+      `Tap to browse the shop and use it.`;
+
+    // 5. Persist notifications
     const notifications = customerIds.map((customerId) => ({
       user_id: customerId,
       type: 'push',
-      title: `🎉 Special promo from ${traderName}`,
-      message:
-        `You have a promo code from ${traderName}: ${promo.code}. ` +
-        `${discountText} on your next order. Valid until ${endDateText}. ` +
-        `Tap to browse the shop and use it.`,
+      title,
+      message,
       related_type: 'trader',
       related_id: traderId,
       is_read: false,
@@ -220,16 +237,15 @@ exports.sendPromoCodeToLoyalCustomers = async (req, res) => {
 
     await Notification.bulkCreate(notifications, { transaction });
 
-    // 6. Best-effort push notifications (don't fail the txn)
+    // 6. Best-effort push notifications
     try {
       const { sendPushNotification } = require('../utils/sendPushNotification');
       for (const customerId of customerIds) {
-        await sendPushNotification(
-          customerId,
-          `🎉 Special promo from ${traderName}`,
-          `Use ${promo.code} for ${discountText} on your next order!`,
-          { related_type: 'trader', related_id: traderId, code: promo.code }
-        );
+        await sendPushNotification(customerId, title, message, {
+          related_type: 'trader',
+          related_id: traderId,
+          code: promo.code,
+        });
       }
     } catch (pushErr) {
       console.warn('Push notifications failed:', pushErr.message);
@@ -238,8 +254,11 @@ exports.sendPromoCodeToLoyalCustomers = async (req, res) => {
     await transaction.commit();
 
     res.json({
-      message: `Promo code sent to ${customerIds.length} loyal customers`,
+      message: `Promo code sent to ${customerIds.length} ${
+        audience === 'loyal' ? 'loyal' : 'active'
+      } customers`,
       sentTo: customerIds.length,
+      audience,
     });
   } catch (err) {
     await transaction.rollback();
@@ -247,3 +266,11 @@ exports.sendPromoCodeToLoyalCustomers = async (req, res) => {
     res.status(500).json({ error: err.message });
   }
 };
+
+// ─── Send promo code to all LOYAL customers ──────────────────────────
+exports.sendPromoCodeToLoyalCustomers = (req, res) =>
+  _sendPromoToCustomers(req, res, { audience: 'loyal' });
+
+// ─── Send promo code to ALL active customers ─────────────────────────
+exports.sendPromoCodeToAllCustomers = (req, res) =>
+  _sendPromoToCustomers(req, res, { audience: 'all' });
