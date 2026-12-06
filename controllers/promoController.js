@@ -25,6 +25,7 @@ exports.createPromoCode = async (req, res) => {
       end_date,
       usage_limit,
       description,
+      audience,                // ✅ NEW — optional at creation
     } = req.body;
 
     if (!code || !discount_type || !discount_value || !start_date || !end_date) {
@@ -44,6 +45,8 @@ exports.createPromoCode = async (req, res) => {
       return res.status(409).json({ error: 'Promo code already exists' });
     }
 
+    // ✅ Default audience at creation: 'loyal' (safest).
+    //    Trader will pick 'loyal' or 'all' later when they hit Send.
     const promo = await PromoCode.create({
       trader_id: req.user.id,
       code: code.trim().toUpperCase(),
@@ -55,6 +58,7 @@ exports.createPromoCode = async (req, res) => {
       used_count: 0,
       description: description || null,
       is_active: true,
+      audience: ['all', 'loyal'].includes(audience) ? audience : 'loyal',
     });
 
     res.status(201).json(promo);
@@ -144,6 +148,7 @@ exports.validatePromoCode = async (req, res) => {
       code: promo.code,
       discount_type: promo.discount_type,
       discount_value: promo.discount_value,
+      audience: promo.audience,   // ✅ pass it through
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -152,6 +157,8 @@ exports.validatePromoCode = async (req, res) => {
 
 // ═══════════════════════════════════════════════════════════════════
 //  SHARED HELPER — send promo to a list of customer ids
+//  ✅ Records the chosen `audience` on the promo row so the
+//     customer-side gate knows whether to allow non-loyal customers.
 // ═══════════════════════════════════════════════════════════════════
 const _sendPromoToCustomers = async (req, res, { audience }) => {
   const transaction = await sequelize.transaction();
@@ -169,7 +176,11 @@ const _sendPromoToCustomers = async (req, res, { audience }) => {
       return res.status(404).json({ error: 'Promo code not found' });
     }
 
-    // 2. Determine recipients based on `audience`
+    // ✅ 2. Save the audience on the promo so the gate at checkout
+    //       honors the trader's choice.
+    await promo.update({ audience }, { transaction });
+
+    // 3. Determine recipients based on `audience`
     let customerIds = [];
 
     if (audience === 'loyal') {
@@ -202,7 +213,7 @@ const _sendPromoToCustomers = async (req, res, { audience }) => {
       });
     }
 
-    // 3. Trader name for a friendly message
+    // 4. Trader name for a friendly message
     const trader = await User.findByPk(traderId, {
       attributes: ['id', 'full_name', 'username'],
       transaction,
@@ -210,7 +221,7 @@ const _sendPromoToCustomers = async (req, res, { audience }) => {
     const traderName =
       trader?.full_name || trader?.username || 'a shop you love';
 
-    // 4. Human-readable discount text
+    // 5. Human-readable discount text
     const discountText =
       promo.discount_type === 'percentage'
         ? `${promo.discount_value}% off`
@@ -223,7 +234,7 @@ const _sendPromoToCustomers = async (req, res, { audience }) => {
       `${discountText} on your next order. Valid until ${endDateText}. ` +
       `Tap to browse the shop and use it.`;
 
-    // 5. Persist notifications
+    // 6. Persist notifications
     const notifications = customerIds.map((customerId) => ({
       user_id: customerId,
       type: 'push',
@@ -237,7 +248,7 @@ const _sendPromoToCustomers = async (req, res, { audience }) => {
 
     await Notification.bulkCreate(notifications, { transaction });
 
-    // 6. Best-effort push notifications
+    // 7. Best-effort push notifications
     try {
       const { sendPushNotification } = require('../utils/sendPushNotification');
       for (const customerId of customerIds) {
@@ -258,7 +269,7 @@ const _sendPromoToCustomers = async (req, res, { audience }) => {
         audience === 'loyal' ? 'loyal' : 'active'
       } customers`,
       sentTo: customerIds.length,
-      audience,
+      audience,   // ✅ echo it back
     });
   } catch (err) {
     await transaction.rollback();
