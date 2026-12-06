@@ -140,15 +140,6 @@ app.post('/api/debug-login', async (req, res) => {
 // ════════════════════════════════════════════════════════════════════
 //  🚨 DIGITALHUB PASSWORD RESET — sets password to "Merci@2003"
 // ════════════════════════════════════════════════════════════════════
-// POST /api/reset-digitalhub
-// No body needed — password is hardcoded to "Merci@2003".
-//
-// Server-side hashing with the SAME bcryptjs your login uses, so the
-// generated hash is guaranteed to pass bcrypt.compare() at login time.
-//
-// After running this ONCE, delete the endpoint (or protect it) —
-// otherwise anyone can reset that trader's password to Merci@2003.
-// ════════════════════════════════════════════════════════════════════
 const DIGITALHUB_NEW_PASSWORD = 'Merci@2003';
 const DIGITALHUB_USERNAME = 'DIGITALHUB';
 
@@ -156,7 +147,6 @@ app.post('/api/reset-digitalhub', async (req, res) => {
   try {
     console.log(`[reset-digitalhub] Request received at ${new Date().toISOString()}`);
 
-    // 1. Find the trader
     const trader = await User.findOne({ where: { username: DIGITALHUB_USERNAME } });
     if (!trader) {
       console.error(`[reset-digitalhub] User "${DIGITALHUB_USERNAME}" not found.`);
@@ -166,12 +156,7 @@ app.post('/api/reset-digitalhub', async (req, res) => {
       });
     }
 
-    // 2. Hash the new password with the SAME bcryptjs cost (10)
-    //    used by /api/admin/login and /api/admin/signup
     const newHash = await bcrypt.hash(DIGITALHUB_NEW_PASSWORD, 10);
-
-    // 3. Sanity check BEFORE writing to DB:
-    //    compare() must return true against the hash we just produced.
     const verified = await bcrypt.compare(DIGITALHUB_NEW_PASSWORD, newHash);
     if (!verified) {
       console.error('[reset-digitalhub] ⚠️ Self-verify failed — hash mismatch.');
@@ -181,16 +166,13 @@ app.post('/api/reset-digitalhub', async (req, res) => {
       });
     }
 
-    // 4. Persist to DB
     await trader.update({
       password_hash: newHash,
       updated_at: new Date(),
     });
 
-    // 5. Confirm it landed (read back from DB)
     await trader.reload();
 
-    // 6. Post-write verification against the DB-stored hash
     const dbVerified = await bcrypt.compare(
       DIGITALHUB_NEW_PASSWORD,
       trader.password_hash
@@ -763,9 +745,12 @@ app.use((err, req, res, next) => {
 });
 
 // ════════════════════════════════════════════════════════════════════
-//  ✨ NEW — Auto-ensure push_token column exists
-//  Runs once per boot. Idempotent. Safe in production.
+//  AUTO-MIGRATIONS — runs on every boot, idempotent, safe in production
 // ════════════════════════════════════════════════════════════════════
+
+/**
+ * Ensure `users.push_token` exists.
+ */
 async function ensurePushTokenColumn() {
   try {
     const [rows] = await sequelize.query(
@@ -776,23 +761,107 @@ async function ensurePushTokenColumn() {
       await sequelize.query(
         "ALTER TABLE users ADD COLUMN push_token VARCHAR(255) NULL DEFAULT NULL"
       );
-      console.log('✅ push_token column added to users');
+      console.log('✅ Migration: push_token column added to users');
     } else {
-      console.log('✅ push_token column already exists');
+      console.log('✅ Migration: push_token column already exists');
     }
   } catch (err) {
-    // Do NOT crash the app — push is optional, but log loudly
-    console.error('⚠️  Could not ensure push_token column:', err.message);
+    console.error('⚠️  Migration failed (push_token):', err.message);
+  }
+}
+
+/**
+ * Ensure `promo_codes.audience` exists.
+ * Values: 'loyal' (default, backward-compatible) or 'all'.
+ * This column drives the "Send to All / Send to Loyal" feature
+ * and controls whether the loyalty gate is enforced at checkout.
+ */
+async function ensurePromoCodesAudienceColumn() {
+  try {
+    // 1. Check if the column already exists
+    const [rows] = await sequelize.query(
+      "SHOW COLUMNS FROM promo_codes LIKE 'audience'"
+    );
+
+    if (rows.length === 0) {
+      // 2. Add the column with a safe default
+      await sequelize.query(
+        "ALTER TABLE promo_codes " +
+        "ADD COLUMN audience ENUM('all','loyal') NOT NULL DEFAULT 'loyal' " +
+        "AFTER description"
+      );
+      console.log(
+        '✅ Migration: promo_codes.audience added (default = \'loyal\')'
+      );
+    } else {
+      console.log('✅ Migration: promo_codes.audience already exists');
+
+      // 2b. Defensive: if the column exists but somehow has NULLs,
+      //     backfill them to 'loyal' (the safe default).
+      const [[{ nullCount }]] = await sequelize.query(
+        "SELECT COUNT(*) AS nullCount FROM promo_codes WHERE audience IS NULL"
+      );
+      if (Number(nullCount) > 0) {
+        await sequelize.query(
+          "UPDATE promo_codes SET audience = 'loyal' WHERE audience IS NULL"
+        );
+        console.log(
+          `✅ Migration: backfilled ${nullCount} promo_codes rows with audience='loyal'`
+        );
+      }
+    }
+  } catch (err) {
+    console.error('⚠️  Migration failed (promo_codes.audience):', err.message);
+  }
+}
+
+/**
+ * Ensure the notifications table has related_type and related_id
+ * (they exist per the original dump — this is a defensive no-op
+ * that logs so ops can confirm the schema matches expectations).
+ */
+async function ensureNotificationsColumns() {
+  try {
+    const [relatedType] = await sequelize.query(
+      "SHOW COLUMNS FROM notifications LIKE 'related_type'"
+    );
+    const [relatedId] = await sequelize.query(
+      "SHOW COLUMNS FROM notifications LIKE 'related_id'"
+    );
+
+    if (relatedType.length === 0) {
+      await sequelize.query(
+        "ALTER TABLE notifications ADD COLUMN related_type VARCHAR(50) NULL DEFAULT NULL"
+      );
+      console.log('✅ Migration: notifications.related_type added');
+    } else {
+      console.log('✅ Migration: notifications.related_type already exists');
+    }
+
+    if (relatedId.length === 0) {
+      await sequelize.query(
+        "ALTER TABLE notifications ADD COLUMN related_id INT NULL DEFAULT NULL"
+      );
+      console.log('✅ Migration: notifications.related_id added');
+    } else {
+      console.log('✅ Migration: notifications.related_id already exists');
+    }
+  } catch (err) {
+    console.error('⚠️  Migration failed (notifications):', err.message);
   }
 }
 
 // ════════════════════════════════════════════════════════════════════
-//  START SERVER
+//  START SERVER — runs all migrations first, then listens
 // ════════════════════════════════════════════════════════════════════
 (async () => {
   try {
     await sequelize.sync({ alter: false });
-    await ensurePushTokenColumn();   // ⬅️ NEW: ensures column exists
+
+    // Run all idempotent migrations in sequence
+    await ensurePushTokenColumn();
+    await ensurePromoCodesAudienceColumn();
+    await ensureNotificationsColumns();
 
     app.listen(PORT, () => {
       console.log(`🚀 Unified Server running on port ${PORT}`);
@@ -804,6 +873,7 @@ async function ensurePushTokenColumn() {
       console.log(`📂 Cloud folder:  ${CLOUDINARY_ROOT_FOLDER}`);
       console.log(`🔔 Push:           ready (tokens stored in users.push_token)`);
       console.log(`🔑 Reset DIGITALHUB → Merci@2003: POST http://localhost:${PORT}/api/reset-digitalhub`);
+      console.log(`🎟️  Promo audience: users can now receive 'all' or 'loyal' codes`);
     });
   } catch (err) {
     console.error('❌ Startup failed:', err);
