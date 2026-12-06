@@ -17,6 +17,8 @@ router.delete('/:id', auth, role('trader'), deletePromoCode);
 router.patch('/:id/toggle', auth, role('trader'), togglePromoCode);
 router.post('/:id/send-to-loyal', auth, role('trader'), sendPromoCodeToLoyalCustomers);
 
+router.post('/:id/send-to-loyal', promoController.sendPromoCodeToLoyalCustomers);
+router.post('/:id/send-to-all',   promoController.sendPromoCodeToAllCustomers);
 // Public validation (customer)
 router.get('/validate', auth, validatePromoCode);
 
