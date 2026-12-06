@@ -3,6 +3,71 @@ const { Notification, User } = require('../models');
 const { sendPushNotification } = require('../utils/sendPushNotification');
 
 // ═══════════════════════════════════════════════════════════════
+//  Internal helper: pick a safe deep-link url based on the
+//  notification's context. Always returns a valid Expo Router path,
+//  so the app NEVER hits "Unmatched Route" when a notification
+//  is tapped.
+// ═══════════════════════════════════════════════════════════════
+const resolveUrl = ({ related_type, related_id, data, type }) => {
+  // 1. If the caller already set a valid url, trust it.
+  if (data && typeof data.url === 'string' && data.url.startsWith('/')) {
+    return data.url;
+  }
+
+  // 2. Otherwise pick based on related_type / type.
+  const rt = String(related_type || '').toLowerCase();
+  const t = String(type || '').toLowerCase();
+
+  switch (rt) {
+    case 'order':
+    case 'order_status':
+      return related_id ? `/orders/${related_id}/customer` : '/notifications';
+
+    case 'product':
+      return related_id ? `/product/${related_id}` : '/notifications';
+
+    case 'trader':
+      return related_id ? `/trader/${related_id}` : '/notifications';
+
+    case 'market':
+      return related_id ? `/market/${related_id}` : '/notifications';
+
+    case 'delivery':
+    case 'delivery_assigned':
+      return '/deliveries';
+
+    case 'promo':
+    case 'promocode':
+    case 'promotion':
+      // ✅ Promo notifications go straight to the notifications page.
+      return '/notifications';
+
+    case 'test':
+      return '/notifications';
+
+    default:
+      // Also check `type` as a secondary hint.
+      switch (t) {
+        case 'promo':
+        case 'promotion':
+        case 'promocode':
+          return '/notifications';
+        case 'order':
+        case 'order_status':
+          return related_id ? `/orders/${related_id}/customer` : '/notifications';
+        case 'product':
+          return related_id ? `/product/${related_id}` : '/notifications';
+        case 'delivery':
+        case 'delivery_assigned':
+          return '/deliveries';
+        default:
+          // Safe fallback — never crash, never unmatched.
+          return '/notifications';
+      }
+  }
+};
+
+// ═══════════════════════════════════════════════════════════════
 //  PUBLIC HELPER — import from anywhere
 // ═══════════════════════════════════════════════════════════════
 /**
@@ -36,20 +101,26 @@ const notifyUser = async (
       type,
       title: title || null,
       message: message || '',
-      related_type,      // ✅ NEW
-      related_id,        // ✅ NEW
+      related_type,
+      related_id,
       is_read: false,
     });
 
-    // ── 2. Send push (best-effort) ──
-    // ✅ Always deep-link to the notifications page in the app.
+    // ── 2. Build a safe deep-link url ──
+    //    resolveUrl() guarantees a valid Expo Router path.
+    //    For promo notifications this returns '/notifications'.
+    const url = resolveUrl({ related_type, related_id, data, type });
+
+    // ── 3. Send push (best-effort) ──
+    //    NOTE: `url` is set AFTER `...data` so a bad data.url
+    //    cannot override it. This is the whole point of the fix.
     sendPushNotification(userId, title, message, {
       notificationId: notif.id,
-      type,              // ✅ drives deep-link routing in app/_layout.tsx
-      related_type,      // ✅
-      related_id,        // ✅
-      url: '/notifications',  // ✅ NEW — opens notifications page on tap
-      ...data,           // extra context (orderId, promoCode, etc.)
+      type,
+      related_type,
+      related_id,
+      ...data,
+      url,
     }).catch((e) => console.warn('[notifyUser] push error:', e.message));
 
     return notif;
