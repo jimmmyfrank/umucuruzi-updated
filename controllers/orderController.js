@@ -7,7 +7,6 @@ const { Op } = require('sequelize');
 const events = require('../services/notificationEvents');
 
 // Minimum loyalty points required for a customer to redeem ANY promo code.
-// Set to 0 to allow everyone.
 const MIN_LOYALTY_POINTS_FOR_PROMO = 1;
 
 // Points awarded per completed (delivered) order — any delivery type.
@@ -20,25 +19,22 @@ const LOYALTY_POINTS_PER_ORDER =
 const PROMO_INCLUDE = {
   model: PromoCode,
   as: 'PromoCode',
-  attributes: ['id', 'code', 'discount_type', 'discount_value', 'description']
+  attributes: [
+    'id', 'code', 'discount_type', 'discount_value',
+    'description', 'audience'          // ✅ expose audience to the frontend
+  ]
 };
 
 /**
  * Validate a promo code for a trader.
  *
- * ✅ Loyalty gate: customer must have placed AT LEAST ONE order
- *    with this trader (any status — pending, processing, ready,
- *    in_transit, delivered). A single placed order is enough
- *    to be considered "loyal".
- *
- *    Points are NOT required for the gate to pass — points are
- *    earned only after delivery, but they don't gate promo
- *    eligibility. This matches the rule:
- *    "Customer becomes loyal after placing ANY first order."
+ * ✅ Loyalty gate is applied ONLY when the promo's audience is 'loyal'.
+ *    If a trader broadcast it to "all customers" (audience === 'all'),
+ *    ANY customer — loyal or not — can redeem it.
  */
 const validatePromoForTrader = async (rawCode, traderId, userId, transaction) => {
   if (!rawCode || !String(rawCode).trim()) {
-    return { valid: false, reason: null, promo: null };
+    return { valid: false, reason: null, scope: null, promo: null };
   }
   const code = String(rawCode).trim().toUpperCase();
 
@@ -47,24 +43,59 @@ const validatePromoForTrader = async (rawCode, traderId, userId, transaction) =>
     transaction
   });
 
-  if (!promo)           return { valid: false, reason: 'Promo code is not valid for this order', promo: null };
-  if (!promo.is_active) return { valid: false, reason: 'This promo code is no longer active',    promo: null };
+  if (!promo) {
+    return {
+      valid: false,
+      reason: 'Promo code is not valid for this order',
+      scope: null,
+      promo: null
+    };
+  }
+  if (!promo.is_active) {
+    return {
+      valid: false,
+      reason: 'This promo code is no longer active',
+      scope: promo.audience || 'loyal',
+      promo: null
+    };
+  }
 
   const today = new Date(); today.setHours(0, 0, 0, 0);
   if (promo.start_date) {
     const s = new Date(promo.start_date); s.setHours(0, 0, 0, 0);
-    if (s > today) return { valid: false, reason: 'This promo code is not yet active', promo: null };
+    if (s > today) {
+      return {
+        valid: false,
+        reason: 'This promo code is not yet active',
+        scope: promo.audience || 'loyal',
+        promo: null
+      };
+    }
   }
   if (promo.end_date) {
     const e = new Date(promo.end_date); e.setHours(23, 59, 59, 999);
-    if (e < today) return { valid: false, reason: 'This promo code has expired', promo: null };
+    if (e < today) {
+      return {
+        valid: false,
+        reason: 'This promo code has expired',
+        scope: promo.audience || 'loyal',
+        promo: null
+      };
+    }
   }
   if (promo.usage_limit != null && promo.used_count >= promo.usage_limit) {
-    return { valid: false, reason: 'This promo code has reached its usage limit', promo: null };
+    return {
+      valid: false,
+      reason: 'This promo code has reached its usage limit',
+      scope: promo.audience || 'loyal',
+      promo: null
+    };
   }
 
-  // ✅ Loyalty gate: at least 1 order placed with this trader (any status)
-  if (MIN_LOYALTY_POINTS_FOR_PROMO > 0) {
+  // ✅ The loyalty gate — ONLY for 'loyal'-audience promos.
+  //    For 'all'-audience promos, skip the gate entirely.
+  const audience = promo.audience || 'loyal';   // default for legacy rows
+  if (MIN_LOYALTY_POINTS_FOR_PROMO > 0 && audience === 'loyal') {
     const orderCount = await Order.count({
       where: { customer_id: userId, trader_id: traderId },
       transaction
@@ -73,13 +104,20 @@ const validatePromoForTrader = async (rawCode, traderId, userId, transaction) =>
     if (orderCount < 1) {
       return {
         valid: false,
-        reason: 'This promo code is exclusive to loyal customers of this shop',
+        reason:
+          'This promo code is exclusive to loyal customers of this shop. Place your first order to unlock it.',
+        scope: 'loyal',
         promo: null
       };
     }
   }
 
-  return { valid: true, reason: null, promo };
+  return {
+    valid: true,
+    reason: null,
+    scope: audience,   // 'all' or 'loyal'
+    promo
+  };
 };
 
 const computeDiscount = (promo, amount) => {
@@ -110,7 +148,6 @@ exports.validatePromoCode = async (req, res) => {
       return res.status(400).json({ error: 'Your cart is empty' });
     }
 
-    // subtotal per trader
     const perTraderSubtotal = {};
     cartItems.forEach((item) => {
       const tid = item.Product.trader_id;
@@ -138,13 +175,21 @@ exports.validatePromoCode = async (req, res) => {
           discount_value: parseFloat(r.promo.discount_value),
           subtotal,
           discount,
-          final: Math.max(subtotal - discount, 0)
+          final: Math.max(subtotal - discount, 0),
+          scope: r.scope,                                 // 'all' | 'loyal'
+          scope_label:
+            r.scope === 'loyal' ? 'Loyal customers only' : 'All customers'
         });
       } else {
         per_trader.push({
           trader_id: Number(traderId),
           valid: false,
           reason: r.reason,
+          scope: r.scope,
+          scope_label:
+            r.scope === 'loyal' ? 'Loyal customers only'
+            : r.scope === 'all' ? 'All customers'
+            : null,
           subtotal
         });
       }
@@ -164,9 +209,6 @@ exports.validatePromoCode = async (req, res) => {
 
 // ─────────────────────────────────────────────────────────────────────
 //  POST /orders
-//  ✅ NO loyalty points at creation.
-//  ✅ Customer becomes "loyal" (promo-eligible) after this order exists.
-//  ✅ Points will be awarded only when the order is delivered.
 // ─────────────────────────────────────────────────────────────────────
 exports.createOrder = async (req, res) => {
   const transaction = await sequelize.transaction();
@@ -184,7 +226,6 @@ exports.createOrder = async (req, res) => {
       return res.status(400).json({ error: 'Your cart is empty' });
     }
 
-    // group by trader
     const grouped = cartItems.reduce((acc, item) => {
       const tid = item.Product.trader_id;
       if (!acc[tid]) acc[tid] = [];
@@ -194,7 +235,8 @@ exports.createOrder = async (req, res) => {
 
     const orders = [];
     const promo_errors = [];
-    const pendingNotifs = [];   // ✅ queue notifications for post-commit
+    const applied_promos = [];
+    const pendingNotifs = [];
 
     for (const traderId of Object.keys(grouped)) {
       const items = grouped[traderId];
@@ -211,7 +253,6 @@ exports.createOrder = async (req, res) => {
         };
       });
 
-      // ── Promo validation & discount (per trader) ──
       let promo = null;
       let discountAmount = 0;
 
@@ -220,8 +261,25 @@ exports.createOrder = async (req, res) => {
         if (r.valid) {
           promo = r.promo;
           discountAmount = computeDiscount(promo, total);
+
+          applied_promos.push({
+            trader_id: Number(traderId),
+            code: r.promo.code,
+            discount_amount: discountAmount,
+            scope: r.scope,
+            scope_label:
+              r.scope === 'loyal' ? 'Loyal customers only' : 'All customers'
+          });
         } else if (r.reason) {
-          promo_errors.push({ trader_id: Number(traderId), reason: r.reason });
+          promo_errors.push({
+            trader_id: Number(traderId),
+            reason: r.reason,
+            scope: r.scope,
+            scope_label:
+              r.scope === 'loyal' ? 'Loyal customers only'
+              : r.scope === 'all' ? 'All customers'
+              : null
+          });
         }
       }
 
@@ -245,7 +303,6 @@ exports.createOrder = async (req, res) => {
         await OrderItem.create({ ...item, order_id: order.id }, { transaction });
       }
 
-      // ── Record promo usage + bump counter ──
       if (promo) {
         await PromoCodeUsage.create({
           promo_code_id: promo.id,
@@ -260,8 +317,6 @@ exports.createOrder = async (req, res) => {
         );
       }
 
-      // ✅ NO loyalty points here — awarded later on delivery.
-
       pendingNotifs.push({
         order: order.toJSON(),
         customerName: req.user.full_name,
@@ -275,7 +330,6 @@ exports.createOrder = async (req, res) => {
     await CartItem.destroy({ where: { user_id: req.user.id }, transaction });
     await transaction.commit();
 
-    // ── Fire pushes AFTER commit (best-effort, never throws) ──
     for (const p of pendingNotifs) {
       await events.orderPlaced(p.order, p.customerName, p.promoCode, p.discountAmount);
     }
@@ -283,7 +337,7 @@ exports.createOrder = async (req, res) => {
     return res.status(201).json({
       orders,
       promo_errors,
-      // Customer is now loyal (has placed ≥ 1 order) — but 0 points yet.
+      applied_promos,
       is_loyal_customer: true,
       loyalty: {
         points_earned: 0,
@@ -298,7 +352,7 @@ exports.createOrder = async (req, res) => {
 };
 
 // ─────────────────────────────────────────────────────────────────────
-//  GETTERS
+//  GETTERS  (unchanged — omitted here for brevity, but keep them)
 // ─────────────────────────────────────────────────────────────────────
 exports.getMyOrders = async (req, res) => {
   try {
@@ -395,11 +449,7 @@ exports.trackOrder = async (req, res) => {
 };
 
 // ─────────────────────────────────────────────────────────────────────
-//  PUT /orders/:id/confirm  — customer confirms receipt
-//  ✅ Loyalty points awarded HERE, only when the order becomes
-//     'delivered' for the first time, and for ANY delivery type
-//     (direct / pickup / delivery).
-//  ✅ Referral reward also fires here (first ever delivered order).
+//  PUT /orders/:id/confirm
 // ─────────────────────────────────────────────────────────────────────
 exports.confirmDelivery = async (req, res) => {
   const transaction = await sequelize.transaction();
@@ -407,8 +457,6 @@ exports.confirmDelivery = async (req, res) => {
     const { id: orderId } = req.params;
     const customerId = req.user.id;
 
-    // Accept any status that is still confirmable, and be idempotent
-    // if the order was already marked delivered elsewhere (e.g. agent).
     const order = await Order.findOne({
       where: {
         id: orderId,
@@ -437,11 +485,6 @@ exports.confirmDelivery = async (req, res) => {
       }
     }
 
-    // ═════════════════════════════════════════════════════════════
-    //  ✅ LOYALTY POINTS — awarded on COMPLETION only
-    //  Runs once per order (guarded by alreadyDelivered flag).
-    //  Applies to ANY delivery type.
-    // ═════════════════════════════════════════════════════════════
     let pointsToAdd = 0;
     if (!alreadyDelivered) {
       let loyalty = await Loyalty.findOne({
@@ -460,11 +503,7 @@ exports.confirmDelivery = async (req, res) => {
       await loyalty.save({ transaction });
     }
 
-    // ═════════════════════════════════════════════════════════════
-    //  REFERRAL REWARD (first ever delivered order)
-    // ═════════════════════════════════════════════════════════════
     const pendingNotifs = [];
-
     try {
       const customer = await User.findByPk(customerId, { transaction });
 
@@ -484,10 +523,7 @@ exports.confirmDelivery = async (req, res) => {
           });
 
           if (!alreadyRewarded) {
-            const REFERRAL_POINTS = parseInt(
-              process.env.REFERRAL_POINTS || '50',
-              10
-            );
+            const REFERRAL_POINTS = parseInt(process.env.REFERRAL_POINTS || '50', 10);
 
             await ReferralReward.create(
               {
@@ -499,15 +535,8 @@ exports.confirmDelivery = async (req, res) => {
               { transaction }
             );
 
-            pendingNotifs.push({
-              kind: 'referral',
-              userId: customer.referred_by,
-              points: REFERRAL_POINTS,
-            });
-            pendingNotifs.push({
-              kind: 'welcome',
-              userId: customerId,
-            });
+            pendingNotifs.push({ kind: 'referral', userId: customer.referred_by, points: REFERRAL_POINTS });
+            pendingNotifs.push({ kind: 'welcome', userId: customerId });
           }
         }
       }
@@ -515,13 +544,11 @@ exports.confirmDelivery = async (req, res) => {
       console.warn('Referral reward failed:', refErr.message);
     }
 
-    // Snapshot for post-commit use
     const orderSnapshot = order.toJSON();
     const traderId = order.trader_id;
 
     await transaction.commit();
 
-    // ── Fire pushes AFTER commit (best-effort) ──
     if (!alreadyDelivered) {
       await events.orderConfirmed(orderSnapshot, traderId);
       if (pointsToAdd > 0) {
@@ -538,9 +565,7 @@ exports.confirmDelivery = async (req, res) => {
     }
 
     return res.json({
-      message: alreadyDelivered
-        ? 'Order already confirmed'
-        : 'Order confirmed successfully',
+      message: alreadyDelivered ? 'Order already confirmed' : 'Order confirmed successfully',
       order_status: order.order_status,
       points_awarded: pointsToAdd,
     });
@@ -592,7 +617,6 @@ exports.getTraderOrders = async (req, res) => {
   }
 };
 
-// GET /orders/promo-codes
 exports.getTraderPromoCodes = async (req, res) => {
   try {
     const codes = await PromoCode.findAll({
@@ -626,7 +650,6 @@ exports.getTraderPromoCodes = async (req, res) => {
   }
 };
 
-// GET /orders/promo-codes/:id/usages
 exports.getPromoCodeUsages = async (req, res) => {
   try {
     const promo = await PromoCode.findOne({
@@ -649,6 +672,7 @@ exports.getPromoCodeUsages = async (req, res) => {
       discount_value: promo.discount_value,
       used_count: promo.used_count,
       usage_limit: promo.usage_limit,
+      audience: promo.audience,
       usages: promo.usages
     });
   } catch (err) {
