@@ -12,6 +12,11 @@ module.exports = (sequelize, DataTypes) => {
       usage_limit:    { type: DataTypes.INTEGER, allowNull: true },
       used_count:     { type: DataTypes.INTEGER, defaultValue: 0 },
       description:    { type: DataTypes.TEXT },
+      audience: {
+        type: DataTypes.ENUM('all', 'loyal'),
+        allowNull: false,
+        defaultValue: 'loyal',
+      },
       is_active:      { type: DataTypes.BOOLEAN, defaultValue: true }
     },
     {
