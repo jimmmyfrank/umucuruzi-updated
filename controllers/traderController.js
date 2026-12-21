@@ -23,6 +23,181 @@ const createNotification = async (userId, title, message, data = {}) => {
   }
 };
 
+/* ═══════════════════════════════════════════════════════════════════
+   PRODUCT NOTIFICATION HELPERS
+   Sends full product details (image, description, price, shop,
+   deep-link) to every active customer.
+   ═══════════════════════════════════════════════════════════════════ */
+const _fmtPrice = (n) => {
+  const num = parseFloat(String(n ?? '0'));
+  return isNaN(num)
+    ? '0'
+    : num.toLocaleString('en-US', { maximumFractionDigits: 2 });
+};
+
+const _parseImages = (images) => {
+  if (!images) return [];
+  if (Array.isArray(images)) return images;
+  if (typeof images === 'string') {
+    try {
+      const parsed = JSON.parse(images);
+      if (Array.isArray(parsed)) return parsed;
+      if (typeof parsed === 'string') return [parsed];
+    } catch {
+      return [images];
+    }
+  }
+  return [];
+};
+
+const _getShopName = async (traderId) => {
+  try {
+    const trader = await User.findByPk(traderId, {
+      attributes: ['id', 'full_name', 'username'],
+      include: [{ model: TraderProfile, attributes: ['shop_name'] }],
+    });
+    return (
+      trader?.TraderProfile?.shop_name ||
+      trader?.full_name ||
+      trader?.username ||
+      'A shop'
+    );
+  } catch {
+    return 'A shop';
+  }
+};
+
+/**
+ * Notify all active customers about a product create/update.
+ * @param {{ action: 'created'|'updated', product: any, traderId: number }} opts
+ */
+const notifyCustomersProductChanged = async ({ action, product, traderId }) => {
+  if (!product) return { sentTo: 0 };
+  try {
+    const shopName = await _getShopName(traderId);
+    const productId = product.id;
+    const productName = product.name || 'New product';
+    const price = _fmtPrice(product.price);
+    const description = (product.description || '').trim();
+    const images = _parseImages(product.images);
+    const firstImage = images[0] || null;
+
+    const isCreated = action === 'created';
+    const emoji = isCreated ? '🆕' : '🔄';
+    const verb = isCreated ? 'added a new product' : 'updated a product';
+    const title = `${emoji} ${shopName} ${verb}`;
+
+    const shortDesc =
+      description.length > 140
+        ? description.slice(0, 137).trim() + '…'
+        : description;
+
+    const lines = [
+      `Shop: ${shopName}`,
+      `Product: ${productName}`,
+      `Price: ${price} RWF`,
+    ];
+    if (shortDesc) lines.push(`About: ${shortDesc}`);
+    lines.push(`View: /product/${productId}`);
+    const message = lines.join('\n');
+
+    const customers = await User.findAll({
+      attributes: ['id'],
+      where: { role: 'customer', is_active: true },
+      raw: true,
+    });
+    const customerIds = customers.map((c) => c.id);
+    if (customerIds.length === 0) return { sentTo: 0 };
+
+    const payload = {
+      type: 'product',
+      related_type: 'product',
+      related_id: productId,
+      productId,
+      url: `/product/${productId}`,
+      action,
+      product: {
+        id: productId,
+        name: productName,
+        price: Number(product.price) || 0,
+        description,
+        images,               // full array of image URLs
+        image: firstImage,    // first image, convenient for thumbnails
+        trader_id: traderId,
+        shop_name: shopName,
+      },
+    };
+
+    await Promise.all(
+      customerIds.map((customerId) =>
+        notifyUser(customerId, {
+          title,
+          message,
+          related_type: 'product',
+          related_id: productId,
+          data: payload,
+        }),
+      ),
+    );
+
+    return { sentTo: customerIds.length };
+  } catch (err) {
+    console.warn('[product-notify] failed:', err.message);
+    return { sentTo: 0, error: err.message };
+  }
+};
+
+/**
+ * Notify all active customers a product was removed.
+ */
+const notifyCustomersProductRemoved = async ({ product, traderId }) => {
+  if (!product) return { sentTo: 0 };
+  try {
+    const shopName = await _getShopName(traderId);
+    const productName = product.name || 'A product';
+
+    const title = `🗑️ ${shopName} removed a product`;
+    const message =
+      `${productName} is no longer available at ${shopName}. ` +
+      `Tap to browse other products from this shop.`;
+
+    const customers = await User.findAll({
+      attributes: ['id'],
+      where: { role: 'customer', is_active: true },
+      raw: true,
+    });
+    const customerIds = customers.map((c) => c.id);
+    if (customerIds.length === 0) return { sentTo: 0 };
+
+    await Promise.all(
+      customerIds.map((customerId) =>
+        notifyUser(customerId, {
+          title,
+          message,
+          related_type: 'trader',
+          related_id: traderId,
+          data: {
+            type: 'product',
+            url: `/trader/${traderId}`,
+            action: 'removed',
+            product: {
+              id: product.id,
+              name: productName,
+              trader_id: traderId,
+              shop_name: shopName,
+            },
+          },
+        }),
+      ),
+    );
+
+    return { sentTo: customerIds.length };
+  } catch (err) {
+    console.warn('[product-notify] failed:', err.message);
+    return { sentTo: 0, error: err.message };
+  }
+};
+
 // ─── Helper: haversine distance (km) ───────────────────────────────
 const getDistanceKm = (lat1, lon1, lat2, lon2) => {
   const R = 6371;
@@ -106,33 +281,14 @@ exports.createProduct = async (req, res) => {
 
     res.status(201).json({ message: 'Product created', product });
 
-    // ✅ Notify all active customers about the new product (fire-and-forget)
-    (async () => {
-      try {
-        const shopName = req.user.full_name || 'A shop';
-        const customers = await User.findAll({
-          where: { role: 'customer', is_active: true },
-          attributes: ['id'],
-        });
-        await Promise.all(
-          customers.map((c) =>
-            notifyUser(c.id, {
-              title: 'New product available',
-              message: `${shopName} added: ${product.name} — ${parsedPrice.toLocaleString()} RWF`,
-              related_type: 'product',
-              related_id: product.id,
-              data: {
-                type: 'product',
-                productId: product.id,
-                url: `/product/${product.id}`, // ✅ opens product page on tap
-              },
-            }),
-          ),
-        );
-      } catch (e) {
-        console.warn('[createProduct] notify error:', e.message);
-      }
-    })();
+    // ✅ Notify all active customers — FULL product details (images + description)
+    notifyCustomersProductChanged({
+      action: 'created',
+      product,
+      traderId: req.user.id,
+    }).catch((e) =>
+      console.warn('[createProduct] notify error:', e.message),
+    );
   } catch (err) {
     console.error('createProduct error:', err);
     res.status(500).json({ error: err.message });
@@ -218,7 +374,20 @@ exports.updateProduct = async (req, res) => {
     product.images = finalImages;
 
     await product.save();
-    res.json(product);
+
+    // Reload so the notification carries the freshest fields
+    const fresh = await Product.findByPk(product.id);
+
+    // ✅ Notify all active customers — FULL updated product details
+    notifyCustomersProductChanged({
+      action: 'updated',
+      product: fresh,
+      traderId: req.user.id,
+    }).catch((e) =>
+      console.warn('[updateProduct] notify error:', e.message),
+    );
+
+    res.json(fresh);
   } catch (err) {
     console.error('updateProduct error:', err);
     res.status(500).json({ error: err.message });
@@ -231,7 +400,19 @@ exports.deleteProduct = async (req, res) => {
       where: { id: req.params.id, trader_id: req.user.id },
     });
     if (!product) return res.status(404).json({ error: 'Product not found' });
+
+    const snapshot = product.toJSON();
+
     await product.destroy();
+
+    // ✅ Notify all active customers the product was removed
+    notifyCustomersProductRemoved({
+      product: snapshot,
+      traderId: req.user.id,
+    }).catch((e) =>
+      console.warn('[deleteProduct] notify error:', e.message),
+    );
+
     res.json({ message: 'Product deleted' });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -376,7 +557,7 @@ exports.updateOrderStatus = async (req, res) => {
       orderId: order.id,
       kind: 'order_status',
       status,
-      url: `/orders/${order.id}`, // ✅ opens order detail on tap
+      url: `/orders/${order.id}`,
     });
 
     res.json({ message: 'Order status updated', order });
@@ -424,7 +605,7 @@ exports.assignAgent = async (req, res) => {
       {
         orderId: order.id,
         kind: 'delivery_assigned',
-        url: `/orders/${order.id}`, // ✅ opens order detail on tap
+        url: `/orders/${order.id}`,
       },
     );
 
