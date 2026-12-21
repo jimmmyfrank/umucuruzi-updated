@@ -1,3 +1,4 @@
+// controllers/orderController.js
 const {
   Order, OrderItem, Product, User, TraderProfile, DeliveryAssignment,
   Loyalty, CartItem, PromoCode, PromoCodeUsage,
@@ -6,32 +7,22 @@ const {
 const { Op } = require('sequelize');
 const events = require('../services/notificationEvents');
 
-// Minimum loyalty points required for a customer to redeem ANY promo code.
 const MIN_LOYALTY_POINTS_FOR_PROMO = 1;
-
-// Points awarded per completed (delivered) order — any delivery type.
 const LOYALTY_POINTS_PER_ORDER =
   parseInt(process.env.LOYALTY_POINTS_PER_ORDER, 10) || 5;
 
-// ─────────────────────────────────────────────────────────────────────
-//  Promo helpers
-// ─────────────────────────────────────────────────────────────────────
+/* ─────────────────────────────────────────────────────────────────────
+   Promo helpers
+   ───────────────────────────────────────────────────────────────────── */
 const PROMO_INCLUDE = {
   model: PromoCode,
   as: 'PromoCode',
   attributes: [
     'id', 'code', 'discount_type', 'discount_value',
-    'description', 'audience'          // ✅ expose audience to the frontend
+    'description', 'audience'
   ]
 };
 
-/**
- * Validate a promo code for a trader.
- *
- * ✅ Loyalty gate is applied ONLY when the promo's audience is 'loyal'.
- *    If a trader broadcast it to "all customers" (audience === 'all'),
- *    ANY customer — loyal or not — can redeem it.
- */
 const validatePromoForTrader = async (rawCode, traderId, userId, transaction) => {
   if (!rawCode || !String(rawCode).trim()) {
     return { valid: false, reason: null, scope: null, promo: null };
@@ -92,15 +83,12 @@ const validatePromoForTrader = async (rawCode, traderId, userId, transaction) =>
     };
   }
 
-  // ✅ The loyalty gate — ONLY for 'loyal'-audience promos.
-  //    For 'all'-audience promos, skip the gate entirely.
-  const audience = promo.audience || 'loyal';   // default for legacy rows
+  const audience = promo.audience || 'loyal';
   if (MIN_LOYALTY_POINTS_FOR_PROMO > 0 && audience === 'loyal') {
     const orderCount = await Order.count({
       where: { customer_id: userId, trader_id: traderId },
       transaction
     });
-
     if (orderCount < 1) {
       return {
         valid: false,
@@ -112,12 +100,7 @@ const validatePromoForTrader = async (rawCode, traderId, userId, transaction) =>
     }
   }
 
-  return {
-    valid: true,
-    reason: null,
-    scope: audience,   // 'all' or 'loyal'
-    promo
-  };
+  return { valid: true, reason: null, scope: audience, promo };
 };
 
 const computeDiscount = (promo, amount) => {
@@ -130,9 +113,9 @@ const computeDiscount = (promo, amount) => {
   return Math.round(capped * 100) / 100;
 };
 
-// ─────────────────────────────────────────────────────────────────────
-//  POST /orders/validate-promo
-// ─────────────────────────────────────────────────────────────────────
+/* ─────────────────────────────────────────────────────────────────────
+   POST /orders/validate-promo
+   ───────────────────────────────────────────────────────────────────── */
 exports.validatePromoCode = async (req, res) => {
   try {
     const { code } = req.body;
@@ -176,7 +159,7 @@ exports.validatePromoCode = async (req, res) => {
           subtotal,
           discount,
           final: Math.max(subtotal - discount, 0),
-          scope: r.scope,                                 // 'all' | 'loyal'
+          scope: r.scope,
           scope_label:
             r.scope === 'loyal' ? 'Loyal customers only' : 'All customers'
         });
@@ -207,9 +190,9 @@ exports.validatePromoCode = async (req, res) => {
   }
 };
 
-// ─────────────────────────────────────────────────────────────────────
-//  POST /orders
-// ─────────────────────────────────────────────────────────────────────
+/* ─────────────────────────────────────────────────────────────────────
+   POST /orders
+   ───────────────────────────────────────────────────────────────────── */
 exports.createOrder = async (req, res) => {
   const transaction = await sequelize.transaction();
   try {
@@ -252,6 +235,22 @@ exports.createOrder = async (req, res) => {
           subtotal
         };
       });
+
+      // ✅ Rich items list for notification — product name + qty + price + subtotal
+      const itemsForNotif = items.map((cart) => ({
+        product_id: cart.Product.id,
+        name: cart.Product.name,
+        quantity: cart.quantity,
+        unit_price: parseFloat(cart.Product.price),
+        subtotal:
+          Math.round(cart.quantity * parseFloat(cart.Product.price) * 100) / 100,
+        image:
+          Array.isArray(cart.Product.images) && cart.Product.images.length
+            ? cart.Product.images[0]
+            : (typeof cart.Product.images === 'string'
+                ? (() => { try { const a = JSON.parse(cart.Product.images); return a[0] || null; } catch { return cart.Product.images; } })()
+                : null),
+      }));
 
       let promo = null;
       let discountAmount = 0;
@@ -317,11 +316,14 @@ exports.createOrder = async (req, res) => {
         );
       }
 
+      // ✅ Include items + item count in the notification payload
       pendingNotifs.push({
         order: order.toJSON(),
         customerName: req.user.full_name,
         promoCode: promo ? promo.code : null,
         discountAmount: promo ? discountAmount : null,
+        items: itemsForNotif,
+        itemCount: itemsForNotif.reduce((s, i) => s + i.quantity, 0),
       });
 
       orders.push(order);
@@ -330,8 +332,16 @@ exports.createOrder = async (req, res) => {
     await CartItem.destroy({ where: { user_id: req.user.id }, transaction });
     await transaction.commit();
 
+    // ✅ Pass items + itemCount through to notification events
     for (const p of pendingNotifs) {
-      await events.orderPlaced(p.order, p.customerName, p.promoCode, p.discountAmount);
+      await events.orderPlaced(
+        p.order,
+        p.customerName,
+        p.promoCode,
+        p.discountAmount,
+        p.items,
+        p.itemCount
+      );
     }
 
     return res.status(201).json({
@@ -351,9 +361,9 @@ exports.createOrder = async (req, res) => {
   }
 };
 
-// ─────────────────────────────────────────────────────────────────────
-//  GETTERS  (unchanged — omitted here for brevity, but keep them)
-// ─────────────────────────────────────────────────────────────────────
+/* ─────────────────────────────────────────────────────────────────────
+   GETTERS
+   ───────────────────────────────────────────────────────────────────── */
 exports.getMyOrders = async (req, res) => {
   try {
     const whereClause = {};
@@ -448,9 +458,9 @@ exports.trackOrder = async (req, res) => {
   }
 };
 
-// ─────────────────────────────────────────────────────────────────────
-//  PUT /orders/:id/confirm
-// ─────────────────────────────────────────────────────────────────────
+/* ─────────────────────────────────────────────────────────────────────
+   PUT /orders/:id/confirm
+   ───────────────────────────────────────────────────────────────────── */
 exports.confirmDelivery = async (req, res) => {
   const transaction = await sequelize.transaction();
   try {
@@ -576,9 +586,9 @@ exports.confirmDelivery = async (req, res) => {
   }
 };
 
-// ─────────────────────────────────────────────────────────────────────
-//  TRADER: orders & promo management
-// ─────────────────────────────────────────────────────────────────────
+/* ─────────────────────────────────────────────────────────────────────
+   TRADER: orders & promo management
+   ───────────────────────────────────────────────────────────────────── */
 exports.getOrders = async (req, res) => {
   try {
     const orders = await Order.findAll({
