@@ -1,17 +1,96 @@
 // services/notificationEvents.js
 const { notifyUser } = require('../controllers/notificationController');
 
+/* ═══════════════════════════════════════════════════════════════
+   Helper — build the new-order message with items + quantities
+   ═══════════════════════════════════════════════════════════════ */
+const _fmt = (n) => {
+  const num = parseFloat(String(n ?? '0'));
+  return isNaN(num)
+    ? '0'
+    : num.toLocaleString('en-US', { maximumFractionDigits: 2 });
+};
+
+function buildOrderMessage(customerName, items, promoCode, discountRwf) {
+  const list = Array.isArray(items) ? items : [];
+  const itemCount = list.reduce((s, i) => s + (Number(i.quantity) || 0), 0);
+
+  const lines = [`You have a new order from ${customerName}`];
+
+  if (list.length > 0) {
+    lines.push(`${itemCount} ${itemCount === 1 ? 'item' : 'items'}:`);
+    for (const it of list) {
+      const qty = Number(it.quantity) || 0;
+      const sub = Number(it.subtotal) || 0;
+      lines.push(`• ${it.name} × ${qty} — ${_fmt(sub)} RWF`);
+    }
+  }
+
+  if (promoCode) {
+    lines.push(
+      `Promo ${promoCode}${
+        discountRwf != null ? ` (-${_fmt(discountRwf)} RWF)` : ''
+      }`,
+    );
+  }
+
+  return lines.join('\n');
+}
+
 const events = {
-  async orderPlaced(order, customerName, promoCode = null, discountRwf = null) {
-    let message = `You have a new order from ${customerName}`;
-    if (promoCode) message += ` — promo ${promoCode} (-${discountRwf} RWF)`;
+  /* ═════════════════════════════════════════════════════════════
+     orderPlaced — extended with items + itemCount
+     ═════════════════════════════════════════════════════════════ */
+  async orderPlaced(
+    order,
+    customerName,
+    promoCode = null,
+    discountRwf = null,
+    items = [],
+    itemCount = 0,
+  ) {
+    const message = buildOrderMessage(
+      customerName,
+      items,
+      promoCode,
+      discountRwf,
+    );
+
+    const normalizedItems = (Array.isArray(items) ? items : []).map((i) => ({
+      product_id: i.product_id,
+      name: i.name,
+      quantity: Number(i.quantity) || 0,
+      unit_price: Number(i.unit_price) || 0,
+      subtotal: Number(i.subtotal) || 0,
+      image: i.image || null,
+    }));
+
+    const totalQty =
+      itemCount ||
+      normalizedItems.reduce((s, i) => s + (Number(i.quantity) || 0), 0);
 
     return notifyUser(order.trader_id, {
-      title: 'New Order',
+      title: `🛒 New Order #${order.id}`,
       message,
       related_type: 'order',
       related_id: order.id,
-      data: { type: 'order', related_id: order.id, orderId: order.id },
+      data: {
+        type: 'order',
+        related_id: order.id,
+        orderId: order.id,
+        url: `/order/${order.id}`,
+        promo_code: promoCode,
+        discount_amount: discountRwf,
+        item_count: totalQty,
+        items: normalizedItems,
+        order: {
+          id: order.id,
+          total_amount: order.total_amount,
+          final_amount: order.final_amount,
+          delivery_type: order.delivery_type,
+          customer_name: customerName,
+        },
+      },
     });
   },
 
@@ -91,7 +170,7 @@ const events = {
     traderName,
     promoCode,
     discountPercent,
-    validUntil
+    validUntil,
   ) {
     return notifyUser(customerId, {
       title: `🎉 Special promo from ${traderName}`,
@@ -102,7 +181,6 @@ const events = {
     });
   },
 
-  // ⬇️ NEW — referral + welcome (found in your orderController.js)
   async referralRewardEarned(userId, points) {
     return notifyUser(userId, {
       title: '🎉 Referral reward earned!',
