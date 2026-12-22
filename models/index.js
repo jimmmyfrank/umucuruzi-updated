@@ -9,7 +9,7 @@ const Product = require('./Product')(sequelize, DataTypes);
 const PriceTableItem = require('./PriceTableItem')(sequelize, DataTypes);
 const Market = require('./Market')(sequelize, DataTypes);
 const MarketMembership = require('./MarketMembership')(sequelize, DataTypes);
-const Order = require('./Order')(sequelize, DataTypes);
+const Order = require('./order')(sequelize, DataTypes);
 const OrderItem = require('./OrderItem')(sequelize, DataTypes);
 const CartItem = require('./CartItem')(sequelize, DataTypes);
 const Loyalty = require('./Loyalty')(sequelize, DataTypes);
@@ -53,9 +53,9 @@ MarketMembership.belongsTo(User, { foreignKey: 'trader_id' });
 User.hasMany(Order, { foreignKey: 'customer_id', as: 'CustomerOrders' });
 User.hasMany(Order, { foreignKey: 'trader_id', as: 'TraderOrders' });
 User.hasMany(Order, { foreignKey: 'delivery_agent_id', as: 'AgentOrders' });
-Order.belongsTo(User, { foreignKey: 'customer_id', as: 'customer' });          
-Order.belongsTo(User, { foreignKey: 'trader_id', as: 'trader' });              
-Order.belongsTo(User, { foreignKey: 'delivery_agent_id', as: 'deliveryAgent' }); 
+Order.belongsTo(User, { foreignKey: 'customer_id', as: 'customer' });          // ✅ add alias
+Order.belongsTo(User, { foreignKey: 'trader_id', as: 'trader' });              // ✅ add alias
+Order.belongsTo(User, { foreignKey: 'delivery_agent_id', as: 'deliveryAgent' }); // ✅ add alias
 
 // Order ↔ OrderItems
 Order.hasMany(OrderItem, { foreignKey: 'order_id', onDelete: 'CASCADE' });
@@ -70,10 +70,11 @@ Product.hasMany(CartItem, { foreignKey: 'product_id' });
 CartItem.belongsTo(Product, { foreignKey: 'product_id' });
 
 // Loyalty
+// Loyalty
 User.hasMany(Loyalty, { foreignKey: 'customer_id', onDelete: 'CASCADE' });
 User.hasMany(Loyalty, { foreignKey: 'trader_id', onDelete: 'CASCADE' });
-Loyalty.belongsTo(User, { foreignKey: 'customer_id', as: 'customer' });   
-Loyalty.belongsTo(User, { foreignKey: 'trader_id', as: 'trader' });       
+Loyalty.belongsTo(User, { foreignKey: 'customer_id', as: 'customer' });   // ✅ added alias
+Loyalty.belongsTo(User, { foreignKey: 'trader_id', as: 'trader' });       // ✅ added alias
 
 // Promo codes
 User.hasMany(PromoCode, { foreignKey: 'trader_id', onDelete: 'CASCADE' });
@@ -97,9 +98,9 @@ Notification.belongsTo(User, { foreignKey: 'user_id' });
 Order.hasOne(DeliveryAssignment, { foreignKey: 'order_id', onDelete: 'CASCADE' });
 DeliveryAssignment.belongsTo(Order, { foreignKey: 'order_id' });
 User.hasMany(DeliveryAssignment, { foreignKey: 'agent_id', onDelete: 'CASCADE' });
-DeliveryAssignment.belongsTo(User, { foreignKey: 'agent_id', as: 'agent' }); 
+DeliveryAssignment.belongsTo(User, { foreignKey: 'agent_id', as: 'agent' }); // ✅ add alias
 
-// Review ↔ User
+// Review ↔ User (already exists, but ensure alias)
 Review.belongsTo(User, { foreignKey: 'customer_id', as: 'customer' });
 User.hasMany(Review, { foreignKey: 'customer_id' });
 
@@ -115,7 +116,6 @@ Review.belongsTo(Product, {
   constraints: false,
   as: 'product'
 });
-
 // ReferralReward
 User.hasMany(ReferralReward, { foreignKey: 'referrer_id', onDelete: 'CASCADE' });
 User.hasMany(ReferralReward, { foreignKey: 'referred_user_id', onDelete: 'CASCADE' });
