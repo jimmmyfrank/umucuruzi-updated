@@ -2,42 +2,28 @@ const express = require('express');
 const router = express.Router();
 const auth = require('../middleware/auth');
 const role = require('../middleware/role');
-const traderController = require('../controllers/traderController');
 
-// ═══════════════════════════════════════════════════════════════
-//  PUBLIC ROUTES
-//  (anyone can access — no login required)
-// ═══════════════════════════════════════════════════════════════
+// Public routes
 router.use('/auth', require('./authRoutes'));
 router.use('/products', require('./productRoutes'));
 router.use('/markets', require('./marketRoutes'));
 router.use('/pricetable', require('./priceTableRoutes'));
 router.use('/reviews', require('./reviewRoutes'));
 
-// ─── Public sub-routes of the trader namespace ────────────────
-// These need to be PUBLIC because any visitor can browse:
-//   • Nearby shops search (used on the Nearby tab)
-//   • Business categories list (used in filters and search)
-//
-// IMPORTANT: these MUST come before the auth-wrapped /trader mount
-// below, otherwise Express matches the protected route first and
-// returns 403 Forbidden.
-router.get('/trader/nearby', traderController.getNearbyTraders);
-router.get('/trader/business-categories', traderController.getBusinessCategories);
+// ✅ NEW — public trader endpoints (customers, no auth)
+//    Exposes: GET /api/traders/nearby
+//             GET /api/traders/business-categories
+router.use('/traders', require('./publicTraderRoutes'));
 
-// ═══════════════════════════════════════════════════════════════
-//  PROTECTED ROUTES
-// ═══════════════════════════════════════════════════════════════
+// Protected routes
 router.use('/users', auth, require('./userRoutes'));
 router.use('/cart', auth, role('customer'), require('./cartRoutes'));
 router.use('/orders', auth, require('./orderRoutes'));
-// loyalty routes no longer require role('customer')
 router.use('/loyalty', auth, require('./loyaltyRoutes.js'));
 router.use('/delivery', auth, role('agent'), require('./deliveryRoutes'));
 router.use('/notifications', auth, require('./notificationRoutes'));
 
-// Trader routes (protected — everything else under /trader)
-// The two public ones are defined above, so they won't hit this guard.
+// Trader routes (protected — trader app uses this: /api/trader/*)
 router.use('/trader', auth, role('trader'), require('./traderRoutes'));
 
 // Promo codes (trader)
