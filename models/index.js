@@ -1,7 +1,8 @@
+// models/index.js
 const { DataTypes } = require('sequelize');
 const sequelize = require('../config/database');
 
-// Import models
+// Import models — filenames on disk are PascalCase (Order.js, OrderItem.js, …)
 const User = require('./User')(sequelize, DataTypes);
 const TraderProfile = require('./TraderProfile')(sequelize, DataTypes);
 const Category = require('./Category')(sequelize, DataTypes);
@@ -9,7 +10,7 @@ const Product = require('./Product')(sequelize, DataTypes);
 const PriceTableItem = require('./PriceTableItem')(sequelize, DataTypes);
 const Market = require('./Market')(sequelize, DataTypes);
 const MarketMembership = require('./MarketMembership')(sequelize, DataTypes);
-const Order = require('./order')(sequelize, DataTypes);
+const Order = require('./Order')(sequelize, DataTypes);
 const OrderItem = require('./OrderItem')(sequelize, DataTypes);
 const CartItem = require('./CartItem')(sequelize, DataTypes);
 const Loyalty = require('./Loyalty')(sequelize, DataTypes);
@@ -48,14 +49,13 @@ MarketMembership.belongsTo(Market, { foreignKey: 'market_id' });
 User.hasMany(MarketMembership, { foreignKey: 'trader_id', onDelete: 'CASCADE' });
 MarketMembership.belongsTo(User, { foreignKey: 'trader_id' });
 
-
 // Orders
 User.hasMany(Order, { foreignKey: 'customer_id', as: 'CustomerOrders' });
 User.hasMany(Order, { foreignKey: 'trader_id', as: 'TraderOrders' });
 User.hasMany(Order, { foreignKey: 'delivery_agent_id', as: 'AgentOrders' });
-Order.belongsTo(User, { foreignKey: 'customer_id', as: 'customer' });          // ✅ add alias
-Order.belongsTo(User, { foreignKey: 'trader_id', as: 'trader' });              // ✅ add alias
-Order.belongsTo(User, { foreignKey: 'delivery_agent_id', as: 'deliveryAgent' }); // ✅ add alias
+Order.belongsTo(User, { foreignKey: 'customer_id', as: 'customer' });
+Order.belongsTo(User, { foreignKey: 'trader_id', as: 'trader' });
+Order.belongsTo(User, { foreignKey: 'delivery_agent_id', as: 'deliveryAgent' });
 
 // Order ↔ OrderItems
 Order.hasMany(OrderItem, { foreignKey: 'order_id', onDelete: 'CASCADE' });
@@ -70,11 +70,10 @@ Product.hasMany(CartItem, { foreignKey: 'product_id' });
 CartItem.belongsTo(Product, { foreignKey: 'product_id' });
 
 // Loyalty
-// Loyalty
 User.hasMany(Loyalty, { foreignKey: 'customer_id', onDelete: 'CASCADE' });
 User.hasMany(Loyalty, { foreignKey: 'trader_id', onDelete: 'CASCADE' });
-Loyalty.belongsTo(User, { foreignKey: 'customer_id', as: 'customer' });   // ✅ added alias
-Loyalty.belongsTo(User, { foreignKey: 'trader_id', as: 'trader' });       // ✅ added alias
+Loyalty.belongsTo(User, { foreignKey: 'customer_id', as: 'customer' });
+Loyalty.belongsTo(User, { foreignKey: 'trader_id', as: 'trader' });
 
 // Promo codes
 User.hasMany(PromoCode, { foreignKey: 'trader_id', onDelete: 'CASCADE' });
@@ -98,9 +97,9 @@ Notification.belongsTo(User, { foreignKey: 'user_id' });
 Order.hasOne(DeliveryAssignment, { foreignKey: 'order_id', onDelete: 'CASCADE' });
 DeliveryAssignment.belongsTo(Order, { foreignKey: 'order_id' });
 User.hasMany(DeliveryAssignment, { foreignKey: 'agent_id', onDelete: 'CASCADE' });
-DeliveryAssignment.belongsTo(User, { foreignKey: 'agent_id', as: 'agent' }); // ✅ add alias
+DeliveryAssignment.belongsTo(User, { foreignKey: 'agent_id', as: 'agent' });
 
-// Review ↔ User (already exists, but ensure alias)
+// Review ↔ User
 Review.belongsTo(User, { foreignKey: 'customer_id', as: 'customer' });
 User.hasMany(Review, { foreignKey: 'customer_id' });
 
@@ -109,13 +108,14 @@ Product.hasMany(Review, {
   foreignKey: 'target_id',
   constraints: false,
   scope: { target_type: 'product' },
-  as: 'Reviews'
+  as: 'Reviews',
 });
 Review.belongsTo(Product, {
   foreignKey: 'target_id',
   constraints: false,
-  as: 'product'
+  as: 'product',
 });
+
 // ReferralReward
 User.hasMany(ReferralReward, { foreignKey: 'referrer_id', onDelete: 'CASCADE' });
 User.hasMany(ReferralReward, { foreignKey: 'referred_user_id', onDelete: 'CASCADE' });
@@ -143,5 +143,5 @@ module.exports = {
   Review,
   Advertisement,
   ReferralReward,
-  AppSetting
+  AppSetting,
 };
