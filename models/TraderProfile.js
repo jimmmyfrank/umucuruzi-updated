@@ -19,15 +19,35 @@ module.exports = (sequelize) => {
         type: DataTypes.STRING(100),
         allowNull: false,
       },
-      district: { type: DataTypes.STRING(50), allowNull: true },
-      sector:   { type: DataTypes.STRING(50), allowNull: true },
-      cell:     { type: DataTypes.STRING(50), allowNull: true },
-      village:  { type: DataTypes.STRING(50), allowNull: true },
+      district: {
+        type: DataTypes.STRING(50),
+        allowNull: true,
+      },
+      sector: {
+        type: DataTypes.STRING(50),
+        allowNull: true,
+      },
+      cell: {
+        type: DataTypes.STRING(50),
+        allowNull: true,
+      },
+      village: {
+        type: DataTypes.STRING(50),
+        allowNull: true,
+      },
 
-      // Legacy "lat, lng" string — kept for backwards compatibility.
-      coordinates: { type: DataTypes.STRING(100), allowNull: true },
+      /* Legacy "lat, lng" string — kept for backwards compatibility.
+         The nearby query still falls back to parsing this if the decimal
+         columns below are empty. */
+      coordinates: {
+        type: DataTypes.STRING(100),
+        allowNull: true,
+      },
 
-      // NEW — real decimal coordinates used by the nearby feature.
+      /* ── NEW — real decimal coordinates ───────────────────────────
+         Used by the nearby-traders feature for accurate distance
+         sorting. Populated by the trader app on login + periodically
+         via POST /api/trader/me/location. */
       latitude: {
         type: DataTypes.DECIMAL(10, 7),
         allowNull: true,
@@ -40,11 +60,24 @@ module.exports = (sequelize) => {
         type: DataTypes.DATE,
         allowNull: true,
       },
+      /* ─────────────────────────────────────────────────────────── */
 
-      description: { type: DataTypes.TEXT, allowNull: true },
-      business_category: { type: DataTypes.STRING(100), allowNull: true },
-      payment_code:  { type: DataTypes.STRING(50), allowNull: true },
-      payment_phone: { type: DataTypes.STRING(20), allowNull: true },
+      description: {
+        type: DataTypes.TEXT,
+        allowNull: true,
+      },
+      business_category: {
+        type: DataTypes.STRING(100),
+        allowNull: true,
+      },
+      payment_code: {
+        type: DataTypes.STRING(50),
+        allowNull: true,
+      },
+      payment_phone: {
+        type: DataTypes.STRING(20),
+        allowNull: true,
+      },
       is_paid: {
         type: DataTypes.BOOLEAN,
         allowNull: true,
@@ -55,7 +88,10 @@ module.exports = (sequelize) => {
         allowNull: true,
         defaultValue: 0.0,
       },
-      logo_image: { type: DataTypes.STRING(255), allowNull: true },
+      logo_image: {
+        type: DataTypes.STRING(255),
+        allowNull: true,
+      },
     },
     {
       tableName: 'trader_profiles',
