@@ -709,13 +709,35 @@ app.get('/api/admin/analytics/orders-by-hour', async (req, res) => {
 });
 
 // ════════════════════════════════════════════════════════════════════
+//  NEARBY — public trader endpoints (mounted BEFORE the generic /api
+//  router so they can't be shadowed by routes/index.js)
+// ════════════════════════════════════════════════════════════════════
+try {
+  const traderController = require('./controllers/traderController');
+  const publicTradersRouter = express.Router();
+
+  if (typeof traderController.getNearbyTraders === 'function') {
+    publicTradersRouter.get('/nearby', traderController.getNearbyTraders);
+  } else {
+    console.error('[server] traderController.getNearbyTraders is NOT a function');
+  }
+
+  if (typeof traderController.getBusinessCategories === 'function') {
+    publicTradersRouter.get('/business-categories', traderController.getBusinessCategories);
+  } else {
+    console.error('[server] traderController.getBusinessCategories is NOT a function');
+  }
+
+  app.use('/api/traders', publicTradersRouter);
+  console.log('✅ /api/traders/nearby — public');
+  console.log('✅ /api/traders/business-categories — public');
+} catch (e) {
+  console.error('[server] failed to load traderController:', e.message);
+}
+
+// ════════════════════════════════════════════════════════════════════
 //  MAIN APP ROUTES
 // ════════════════════════════════════════════════════════════════════
-app.get(
-  '/api/trader/business-categories',
-  require('./controllers/traderController').getBusinessCategories
-);
-
 app.use('/api', require('./routes'));
 app.use('/api/categories', require('./routes/categoryRoutes'));
 app.use('/api/ads', require('./routes/adRoutes'));
@@ -772,32 +794,25 @@ async function ensurePushTokenColumn() {
 
 /**
  * Ensure `promo_codes.audience` exists.
- * Values: 'loyal' (default, backward-compatible) or 'all'.
- * This column drives the "Send to All / Send to Loyal" feature
- * and controls whether the loyalty gate is enforced at checkout.
  */
 async function ensurePromoCodesAudienceColumn() {
   try {
-    // 1. Check if the column already exists
     const [rows] = await sequelize.query(
       "SHOW COLUMNS FROM promo_codes LIKE 'audience'"
     );
 
     if (rows.length === 0) {
-      // 2. Add the column with a safe default
       await sequelize.query(
         "ALTER TABLE promo_codes " +
         "ADD COLUMN audience ENUM('all','loyal') NOT NULL DEFAULT 'loyal' " +
         "AFTER description"
       );
       console.log(
-        '✅ Migration: promo_codes.audience added (default = \'loyal\')'
+        "✅ Migration: promo_codes.audience added (default = 'loyal')"
       );
     } else {
       console.log('✅ Migration: promo_codes.audience already exists');
 
-      // 2b. Defensive: if the column exists but somehow has NULLs,
-      //     backfill them to 'loyal' (the safe default).
       const [[{ nullCount }]] = await sequelize.query(
         "SELECT COUNT(*) AS nullCount FROM promo_codes WHERE audience IS NULL"
       );
@@ -816,9 +831,7 @@ async function ensurePromoCodesAudienceColumn() {
 }
 
 /**
- * Ensure the notifications table has related_type and related_id
- * (they exist per the original dump — this is a defensive no-op
- * that logs so ops can confirm the schema matches expectations).
+ * Ensure the notifications table has related_type and related_id.
  */
 async function ensureNotificationsColumns() {
   try {
@@ -851,32 +864,42 @@ async function ensureNotificationsColumns() {
   }
 }
 
-// ════════════════════════════════════════════════════════════════════
-//  START SERVER — runs all migrations first, then listens
-// ════════════════════════════════════════════════════════════════════
-(async () => {
+/**
+ * Ensure `trader_profiles.latitude`, `.longitude`, `.location_updated_at`
+ * exist — needed for accurate nearby-shop distance queries.
+ */
+async function ensureTraderLocationColumns() {
   try {
-    await sequelize.sync({ alter: false });
+    const [lat] = await sequelize.query(
+      "SHOW COLUMNS FROM trader_profiles LIKE 'latitude'"
+    );
+    const [lng] = await sequelize.query(
+      "SHOW COLUMNS FROM trader_profiles LIKE 'longitude'"
+    );
+    const [upd] = await sequelize.query(
+      "SHOW COLUMNS FROM trader_profiles LIKE 'location_updated_at'"
+    );
 
-    // Run all idempotent migrations in sequence
-    await ensurePushTokenColumn();
-    await ensurePromoCodesAudienceColumn();
-    await ensureNotificationsColumns();
+    if (lat.length === 0) {
+      await sequelize.query(
+        "ALTER TABLE trader_profiles ADD COLUMN latitude DECIMAL(10,7) NULL DEFAULT NULL AFTER coordinates"
+      );
+      console.log('✅ Migration: trader_profiles.latitude added');
+    } else {
+      console.log('✅ Migration: trader_profiles.latitude already exists');
+    }
 
-    app.listen(PORT, () => {
-      console.log(`🚀 Unified Server running on port ${PORT}`);
-      console.log(`📱 App API:        http://localhost:${PORT}/api`);
-      console.log(`📌 Admin Signup:   http://localhost:${PORT}/api/admin/signup`);
-      console.log(`📌 Admin Login:    http://localhost:${PORT}/api/admin/login`);
-      console.log(`📌 Image Upload:   http://localhost:${PORT}/api/admin/upload`);
-      console.log(`☁️  Cloudinary:    ${process.env.CLOUDINARY_CLOUD_NAME || '⚠️ NOT CONFIGURED'}`);
-      console.log(`📂 Cloud folder:  ${CLOUDINARY_ROOT_FOLDER}`);
-      console.log(`🔔 Push:           ready (tokens stored in users.push_token)`);
-      console.log(`🔑 Reset DIGITALHUB → Merci@2003: POST http://localhost:${PORT}/api/reset-digitalhub`);
-      console.log(`🎟️  Promo audience: users can now receive 'all' or 'loyal' codes`);
-    });
-  } catch (err) {
-    console.error('❌ Startup failed:', err);
-    process.exit(1);
-  }
-})();
+    if (lng.length === 0) {
+      await sequelize.query(
+        "ALTER TABLE trader_profiles ADD COLUMN longitude DECIMAL(10,7) NULL DEFAULT NULL AFTER latitude"
+      );
+      console.log('✅ Migration: trader_profiles.longitude added');
+    } else {
+      console.log('✅ Migration: trader_profiles.longitude already exists');
+    }
+
+    if (upd.length === 0) {
+      await sequelize.query(
+        "ALTER TABLE trader_profiles ADD COLUMN location_updated_at DATETIME NULL DEFAULT NULL AFTER longitude"
+      );
+      console.log
