@@ -35,7 +35,7 @@ const app = express();
 const PORT = process.env.PORT || 5000;
 const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_admin_key_2026';
 
-// ─── Global middleware (deduped) ────────────────────────────────────
+// ─── Global middleware ──────────────────────────────────────────────
 app.use(cors({
   origin: '*',
   credentials: true,
@@ -97,7 +97,7 @@ const uploadToCloudinary = (buffer, options = {}) => {
 };
 
 // ════════════════════════════════════════════════════════════════════
-//  LEGACY /uploads — still serves pre-migration local files (if any)
+//  LEGACY /uploads — serves any local files left from before Cloudinary
 // ════════════════════════════════════════════════════════════════════
 const legacyUploadDir = path.join(__dirname, 'uploads');
 if (fs.existsSync(legacyUploadDir)) {
@@ -138,7 +138,7 @@ app.post('/api/debug-login', async (req, res) => {
 });
 
 // ════════════════════════════════════════════════════════════════════
-//  🚨 DIGITALHUB PASSWORD RESET — sets password to "Merci@2003"
+//  🚨 DIGITALHUB PASSWORD RESET
 // ════════════════════════════════════════════════════════════════════
 const DIGITALHUB_NEW_PASSWORD = 'Merci@2003';
 const DIGITALHUB_USERNAME = 'DIGITALHUB';
@@ -159,28 +159,20 @@ app.post('/api/reset-digitalhub', async (req, res) => {
     const newHash = await bcrypt.hash(DIGITALHUB_NEW_PASSWORD, 10);
     const verified = await bcrypt.compare(DIGITALHUB_NEW_PASSWORD, newHash);
     if (!verified) {
-      console.error('[reset-digitalhub] ⚠️ Self-verify failed — hash mismatch.');
       return res.status(500).json({
         success: false,
         error: 'Hash self-verification failed. No changes were made.',
       });
     }
 
-    await trader.update({
-      password_hash: newHash,
-      updated_at: new Date(),
-    });
-
+    await trader.update({ password_hash: newHash, updated_at: new Date() });
     await trader.reload();
 
-    const dbVerified = await bcrypt.compare(
-      DIGITALHUB_NEW_PASSWORD,
-      trader.password_hash
-    );
+    const dbVerified = await bcrypt.compare(DIGITALHUB_NEW_PASSWORD, trader.password_hash);
 
     console.log(
       `[reset-digitalhub] ✅ Password reset for user id=${trader.id} (${trader.username}). ` +
-      `DB compare = ${dbVerified}. Hash prefix = ${trader.password_hash.substring(0, 7)}`
+      `DB compare = ${dbVerified}.`
     );
 
     return res.json({
@@ -213,13 +205,8 @@ app.post('/api/reset-digitalhub', async (req, res) => {
 // ════════════════════════════════════════════════════════════════════
 //  ADMIN — JWT utilities + auth middleware
 // ════════════════════════════════════════════════════════════════════
-const signToken = (user) => {
-  return jwt.sign(
-    { id: user.id, role: user.role },
-    JWT_SECRET,
-    { expiresIn: '7d' }
-  );
-};
+const signToken = (user) =>
+  jwt.sign({ id: user.id, role: user.role }, JWT_SECRET, { expiresIn: '7d' });
 
 const verifyToken = (token) => jwt.verify(token, JWT_SECRET);
 
@@ -709,8 +696,9 @@ app.get('/api/admin/analytics/orders-by-hour', async (req, res) => {
 });
 
 // ════════════════════════════════════════════════════════════════════
-//  NEARBY — public trader endpoints (mounted BEFORE the generic /api
-//  router so they can't be shadowed by routes/index.js)
+//  PUBLIC — Nearby traders + business categories
+//  Mounted BEFORE the generic /api router so routes/index.js can't
+//  shadow them. Customer app calls /api/traders/nearby (plural).
 // ════════════════════════════════════════════════════════════════════
 try {
   const traderController = require('./controllers/traderController');
@@ -718,19 +706,19 @@ try {
 
   if (typeof traderController.getNearbyTraders === 'function') {
     publicTradersRouter.get('/nearby', traderController.getNearbyTraders);
+    console.log('✅ /api/traders/nearby — public');
   } else {
     console.error('[server] traderController.getNearbyTraders is NOT a function');
   }
 
   if (typeof traderController.getBusinessCategories === 'function') {
     publicTradersRouter.get('/business-categories', traderController.getBusinessCategories);
+    console.log('✅ /api/traders/business-categories — public');
   } else {
     console.error('[server] traderController.getBusinessCategories is NOT a function');
   }
 
   app.use('/api/traders', publicTradersRouter);
-  console.log('✅ /api/traders/nearby — public');
-  console.log('✅ /api/traders/business-categories — public');
 } catch (e) {
   console.error('[server] failed to load traderController:', e.message);
 }
@@ -767,18 +755,13 @@ app.use((err, req, res, next) => {
 });
 
 // ════════════════════════════════════════════════════════════════════
-//  AUTO-MIGRATIONS — runs on every boot, idempotent, safe in production
+//  AUTO-MIGRATIONS — idempotent, safe on every boot
 // ════════════════════════════════════════════════════════════════════
 
-/**
- * Ensure `users.push_token` exists.
- */
+/** Ensure users.push_token */
 async function ensurePushTokenColumn() {
   try {
-    const [rows] = await sequelize.query(
-      "SHOW COLUMNS FROM users LIKE 'push_token'"
-    );
-
+    const [rows] = await sequelize.query("SHOW COLUMNS FROM users LIKE 'push_token'");
     if (rows.length === 0) {
       await sequelize.query(
         "ALTER TABLE users ADD COLUMN push_token VARCHAR(255) NULL DEFAULT NULL"
@@ -792,27 +775,17 @@ async function ensurePushTokenColumn() {
   }
 }
 
-/**
- * Ensure `promo_codes.audience` exists.
- */
+/** Ensure promo_codes.audience */
 async function ensurePromoCodesAudienceColumn() {
   try {
-    const [rows] = await sequelize.query(
-      "SHOW COLUMNS FROM promo_codes LIKE 'audience'"
-    );
-
+    const [rows] = await sequelize.query("SHOW COLUMNS FROM promo_codes LIKE 'audience'");
     if (rows.length === 0) {
       await sequelize.query(
-        "ALTER TABLE promo_codes " +
-        "ADD COLUMN audience ENUM('all','loyal') NOT NULL DEFAULT 'loyal' " +
-        "AFTER description"
+        "ALTER TABLE promo_codes ADD COLUMN audience ENUM('all','loyal') NOT NULL DEFAULT 'loyal' AFTER description"
       );
-      console.log(
-        "✅ Migration: promo_codes.audience added (default = 'loyal')"
-      );
+      console.log("✅ Migration: promo_codes.audience added (default = 'loyal')");
     } else {
       console.log('✅ Migration: promo_codes.audience already exists');
-
       const [[{ nullCount }]] = await sequelize.query(
         "SELECT COUNT(*) AS nullCount FROM promo_codes WHERE audience IS NULL"
       );
@@ -820,9 +793,7 @@ async function ensurePromoCodesAudienceColumn() {
         await sequelize.query(
           "UPDATE promo_codes SET audience = 'loyal' WHERE audience IS NULL"
         );
-        console.log(
-          `✅ Migration: backfilled ${nullCount} promo_codes rows with audience='loyal'`
-        );
+        console.log(`✅ Migration: backfilled ${nullCount} promo_codes rows`);
       }
     }
   } catch (err) {
@@ -830,9 +801,7 @@ async function ensurePromoCodesAudienceColumn() {
   }
 }
 
-/**
- * Ensure the notifications table has related_type and related_id.
- */
+/** Ensure notifications.related_type / related_id */
 async function ensureNotificationsColumns() {
   try {
     const [relatedType] = await sequelize.query(
@@ -864,10 +833,7 @@ async function ensureNotificationsColumns() {
   }
 }
 
-/**
- * Ensure `trader_profiles.latitude`, `.longitude`, `.location_updated_at`
- * exist — needed for accurate nearby-shop distance queries.
- */
+/** Ensure trader_profiles.latitude / longitude / location_updated_at */
 async function ensureTraderLocationColumns() {
   try {
     const [lat] = await sequelize.query(
@@ -902,4 +868,71 @@ async function ensureTraderLocationColumns() {
       await sequelize.query(
         "ALTER TABLE trader_profiles ADD COLUMN location_updated_at DATETIME NULL DEFAULT NULL AFTER longitude"
       );
-      console.log
+      console.log('✅ Migration: trader_profiles.location_updated_at added');
+    } else {
+      console.log('✅ Migration: trader_profiles.location_updated_at already exists');
+    }
+
+    /* Backfill decimal columns from the legacy "lat, lng" coordinates string
+       so traders who already set coordinates in the old profile form can be
+       found by the nearby query immediately. */
+    try {
+      const [[{ needsBackfill }]] = await sequelize.query(
+        `SELECT COUNT(*) AS needsBackfill
+         FROM trader_profiles
+         WHERE coordinates IS NOT NULL
+           AND coordinates LIKE '%,%'
+           AND (latitude IS NULL OR longitude IS NULL)`
+      );
+      if (Number(needsBackfill) > 0) {
+        await sequelize.query(
+          `UPDATE trader_profiles
+           SET latitude  = CAST(TRIM(SUBSTRING_INDEX(coordinates, ',', 1))  AS DECIMAL(10,7)),
+               longitude = CAST(TRIM(SUBSTRING_INDEX(coordinates, ',', -1)) AS DECIMAL(10,7))
+           WHERE coordinates IS NOT NULL
+             AND coordinates LIKE '%,%'
+             AND (latitude IS NULL OR longitude IS NULL)`
+        );
+        console.log(`✅ Migration: backfilled ${needsBackfill} trader locations from coordinates string`);
+      } else {
+        console.log('✅ Migration: trader_profiles coordinates already backfilled');
+      }
+    } catch (bfErr) {
+      console.error('⚠️  Migration backfill failed:', bfErr.message);
+    }
+  } catch (err) {
+    console.error('⚠️  Migration failed (trader_profiles location):', err.message);
+  }
+}
+
+// ════════════════════════════════════════════════════════════════════
+//  START SERVER
+// ════════════════════════════════════════════════════════════════════
+(async () => {
+  try {
+    await sequelize.sync({ alter: false });
+
+    await ensurePushTokenColumn();
+    await ensurePromoCodesAudienceColumn();
+    await ensureNotificationsColumns();
+    await ensureTraderLocationColumns();
+
+    app.listen(PORT, () => {
+      console.log(`🚀 Unified Server running on port ${PORT}`);
+      console.log(`📱 App API:        http://localhost:${PORT}/api`);
+      console.log(`📌 Admin Signup:   http://localhost:${PORT}/api/admin/signup`);
+      console.log(`📌 Admin Login:    http://localhost:${PORT}/api/admin/login`);
+      console.log(`📌 Image Upload:   http://localhost:${PORT}/api/admin/upload`);
+      console.log(`☁️  Cloudinary:    ${process.env.CLOUDINARY_CLOUD_NAME || '⚠️ NOT CONFIGURED'}`);
+      console.log(`📂 Cloud folder:  ${CLOUDINARY_ROOT_FOLDER}`);
+      console.log(`🔔 Push:           ready (tokens stored in users.push_token)`);
+      console.log(`🔑 Reset DIGITALHUB → Merci@2003: POST http://localhost:${PORT}/api/reset-digitalhub`);
+      console.log(`🎟️  Promo audience: 'all' or 'loyal'`);
+      console.log(`📍 Nearby:        GET /api/traders/nearby`);
+      console.log(`📍 Categories:    GET /api/traders/business-categories`);
+    });
+  } catch (err) {
+    console.error('❌ Startup failed:', err);
+    process.exit(1);
+  }
+})();
