@@ -1,3 +1,4 @@
+// controllers/traderController.js
 const {
   TraderProfile, Product, PriceTableItem,
   Order, OrderItem, User, Loyalty,
@@ -191,7 +192,7 @@ const notifyCustomersProductRemoved = async ({ product, traderId }) => {
   }
 };
 
-// ─── Helper: haversine distance (km) ───────────────────────────────
+/* ─── Helper: haversine distance (km) ─────────────────────────────── */
 const getDistanceKm = (lat1, lon1, lat2, lon2) => {
   const R = 6371;
   const dLat = ((lat2 - lat1) * Math.PI) / 180;
@@ -249,8 +250,8 @@ exports.updateMyLocation = async (req, res) => {
     const profile = await TraderProfile.findOne({ where: { user_id: req.user.id } });
     if (!profile) return res.status(404).json({ error: 'Trader profile not found' });
 
-    /* Persist decimal columns only if they exist in the model — this way
-       the handler works even if the DB migration hasn't been applied yet. */
+    /* Persist decimal columns only if they exist in the model — the handler
+       works with or without the migration applied. */
     const payload = { coordinates: `${lat}, ${lng}` };
     if ('latitude' in profile.rawAttributes) payload.latitude = lat;
     if ('longitude' in profile.rawAttributes) payload.longitude = lng;
@@ -721,7 +722,7 @@ exports.getTraderQR = async (req, res) => {
 };
 
 // ═══════════════════════════════════════════════════════════════════
-//  NEARBY TRADERS  — public, distance-aware, category + group faceted
+//  NEARBY TRADERS — public, distance + category + group aware
 // ═══════════════════════════════════════════════════════════════════
 exports.getNearbyTraders = async (req, res) => {
   try {
@@ -908,5 +909,17 @@ exports.getNearbyTraders = async (req, res) => {
 };
 
 // ═══════════════════════════════════════════════════════════════════
-//  BUSINESS CATEGORIES (public)
-// ═════════════════════════════════════════
+//  BUSINESS CATEGORIES (public) — ADDED — this was the missing handler
+// ═══════════════════════════════════════════════════════════════════
+exports.getBusinessCategories = async (req, res) => {
+  try {
+    const cats = await BusinessCategory.findAll({
+      where: { is_active: true },
+      order: [['sort_order', 'ASC']],
+    });
+    res.json(cats);
+  } catch (err) {
+    console.error('getBusinessCategories error:', err);
+    res.status(500).json({ error: err.message });
+  }
+};
