@@ -24,8 +24,19 @@ const _emojiForStatus = (s) => {
   }
 };
 
-/** Pull shop name from an order — falls back gracefully */
-const _shopNameFromOrder = (order) => {
+/** Get the customer's first name for the greeting */
+const _customerName = (order) => {
+  const raw =
+    order?.customer?.full_name ||
+    order?.customer?.username ||
+    order?.customer_name ||
+    'Customer';
+  // Use the first name for a friendly "Dear <first name>"
+  return String(raw).trim().split(/\s+/)[0] || 'Customer';
+};
+
+/** Get the shop name */
+const _shopName = (order) => {
   return (
     order?.trader?.TraderProfile?.shop_name ||
     order?.trader?.full_name ||
@@ -34,58 +45,59 @@ const _shopNameFromOrder = (order) => {
   );
 };
 
-/** Compact "Shop · Items" label so the customer recognises the order
-    without needing to remember the order id */
-const _orderLabel = (order) => {
-  const shop = _shopNameFromOrder(order);
-  const items = order?.items || order?.order_items || [];
+/** Get the product label — "Chicken meat +1 more" or a single name */
+const _productLabel = (order) => {
+  const items = order?.items || order?.order_items || order?.OrderItems || [];
+  if (!Array.isArray(items) || items.length === 0) return 'your items';
 
-  if (Array.isArray(items) && items.length > 0) {
-    const names = items
-      .map((i) => i?.Product?.name || i?.name || i?.product?.name)
-      .filter(Boolean);
-    if (names.length === 1) return `${shop} · ${names[0]}`;
-    if (names.length > 1) return `${shop} · ${names[0]} +${names.length - 1} more`;
-  }
+  const names = items
+    .map((i) => i?.Product?.name || i?.name || i?.product?.name)
+    .filter(Boolean);
 
-  return shop;
+  if (names.length === 0) return 'your items';
+  if (names.length === 1) return names[0];
+  return `${names[0]} +${names.length - 1} more`;
 };
 
-/** Short, readable status body — one line or two */
-const _shortStatusBody = (status, order) => {
-  const emoji = _emojiForStatus(status);
-  const label = _orderLabel(order);
+/** Status label in words — used inside the sentence */
+const _statusWord = (status) => {
+  switch (String(status || '').toLowerCase()) {
+    case 'pending':     return 'received';
+    case 'processing':  return 'being prepared';
+    case 'ready':       return 'ready for pickup';
+    case 'in_transit':  return 'on the way';
+    case 'delivered':   return 'delivered';
+    case 'cancelled':   return 'cancelled';
+    default:            return String(status || '').replace(/_/g, ' ');
+  }
+};
 
+/** Action the customer should take — the 4th piece */
+const _actionForStatus = (status, order) => {
   switch (String(status || '').toLowerCase()) {
     case 'pending':
-      return `${emoji} We got your order from ${label}. The shop will confirm it shortly.`;
-
+      return `Please wait — the shop will confirm your order shortly.`;
     case 'processing':
-      return `${emoji} ${label} is being prepared right now — we'll let you know when it's ready.`;
-
+      return `You don't need to do anything — we'll notify you as soon as it's ready.`;
     case 'ready':
-      return `${emoji} ${label} is ready! Come pick it up whenever you're ready.`;
-
+      return `Please pick up your order whenever you're ready.`;
     case 'in_transit':
-      return `${emoji} ${label} is on the way — expect it any moment.`;
-
+      return `Please keep your phone nearby so you don't miss the delivery.`;
     case 'delivered':
-      return `${emoji} ${label} has been delivered. Thank you for shopping with Umucuruzi!`;
-
+      return `Thank you for shopping with us — please rate the trader if you're happy.`;
     case 'cancelled':
-      return `${emoji} ${label} was cancelled. No charge was made — we hope to serve you soon.`;
-
+      return `No charge was made — feel free to browse other products anytime.`;
     default:
-      return `${emoji} ${label} — order #${order.id} is now ${String(status || '').replace(/_/g, ' ')}.`;
+      return `Tap the notification to see the full order details.`;
   }
 };
 
-/** Short status title — includes the shop name */
+/** Status title — short, scannable, includes shop + emoji */
 const _statusTitle = (status, order) => {
-  const shop = _shopNameFromOrder(order);
+  const shop = _shopName(order);
 
   switch (String(status || '').toLowerCase()) {
-    case 'pending':     return `📦 Order received — ${shop}`;
+    case 'pending':     return `⏳ Order received — ${shop}`;
     case 'processing':  return `👨‍🍳 Being prepared — ${shop}`;
     case 'ready':       return `✅ Ready for pickup — ${shop}`;
     case 'in_transit':  return `🚚 On the way — ${shop}`;
@@ -95,9 +107,25 @@ const _statusTitle = (status, order) => {
   }
 };
 
-/** Delivery status title — includes the shop name */
+/** ════════════════════════════════════════════════════════════════
+    THE MESSAGE — exactly what you asked for:
+    Dear <customer>, your order of <products> from <shop> is <status>.
+    <action to take>
+    ════════════════════════════════════════════════════════════════ */
+const _buildStatusMessage = (status, order) => {
+  const name = _customerName(order);
+  const product = _productLabel(order);
+  const shop = _shopName(order);
+  const statusWord = _statusWord(status);
+  const emoji = _emojiForStatus(status);
+  const action = _actionForStatus(status, order);
+
+  return `Dear ${name}, ${emoji} your order of ${product} from ${shop} is ${statusWord}. ${action}`;
+};
+
+/** Delivery title — same structure */
 const _deliveryTitle = (status, order) => {
-  const shop = _shopNameFromOrder(order);
+  const shop = _shopName(order);
   switch (String(status || '').toLowerCase()) {
     case 'pending':     return `📦 Assigning agent — ${shop}`;
     case 'accepted':    return `✅ Agent accepted — ${shop}`;
@@ -108,29 +136,44 @@ const _deliveryTitle = (status, order) => {
   }
 };
 
-/** Short delivery body — includes shop + product */
-const _deliveryBody = (status, order, agentName = null) => {
-  const label = _orderLabel(order);
-  const who = agentName ? `Agent ${agentName}` : 'Your agent';
+/** Delivery message — same structure */
+const _buildDeliveryMessage = (status, order, agentName = null) => {
+  const name = _customerName(order);
+  const product = _productLabel(order);
+  const shop = _shopName(order);
+  const who = agentName ? `Agent ${agentName}` : 'Your delivery agent';
+
+  let statusWord = String(status || '').replace(/_/g, ' ');
+  let action = `Keep your phone nearby so you don't miss it.`;
 
   switch (String(status || '').toLowerCase()) {
     case 'pending':
-      return `📦 We're assigning a delivery agent for ${label}.`;
+      statusWord = 'being assigned a delivery agent';
+      action = `We'll notify you the moment an agent accepts your order.`;
+      break;
     case 'accepted':
-      return `✅ ${who} accepted the delivery for ${label}.`;
+      statusWord = 'accepted for delivery';
+      action = `${who} will pick it up soon — keep your phone nearby.`;
+      break;
     case 'picked_up':
-      return `📦 ${label} has been picked up — next stop: you.`;
+      statusWord = 'picked up';
+      action = `Next stop: you. Keep your phone nearby.`;
+      break;
     case 'in_transit':
-      return `🚚 ${who} is on the way with ${label}.`;
+      statusWord = 'on the way';
+      action = `${who} is bringing it to you — expect it any moment.`;
+      break;
     case 'delivered':
-      return `🎉 ${label} delivered. Thank you for shopping with Umucuruzi!`;
-    default:
-      return `📦 ${label} — delivery status: ${String(status || '').replace(/_/g, ' ')}`;
+      statusWord = 'delivered';
+      action = `Thank you for shopping with us — please rate the trader if you're happy.`;
+      break;
   }
+
+  return `Dear ${name}, 📦 your order of ${product} from ${shop} is ${statusWord}. ${action}`;
 };
 
 /* ═══════════════════════════════════════════════════════════════
-   New order message (for the trader)
+   New order message (for the trader) — unchanged structure
    ═══════════════════════════════════════════════════════════════ */
 function buildOrderMessage(customerName, items, promoCode, discountRwf) {
   const list = Array.isArray(items) ? items : [];
@@ -224,7 +267,7 @@ const events = {
   async orderStatusChanged(order, newStatus) {
     return notifyUser(order.customer_id, {
       title: _statusTitle(newStatus, order),
-      message: _shortStatusBody(newStatus, order),
+      message: _buildStatusMessage(newStatus, order),
       related_type: 'order',
       related_id: order.id,
       data: {
@@ -233,7 +276,9 @@ const events = {
         orderId: order.id,
         status: newStatus,
         url: `/order/${order.id}`,
-        shop_name: _shopNameFromOrder(order),
+        shop_name: _shopName(order),
+        product_label: _productLabel(order),
+        customer_name: _customerName(order),
         order: {
           id: order.id,
           total_amount: order.total_amount,
@@ -288,10 +333,9 @@ const events = {
 
   /* ── Delivery accepted (notifies the customer) ── */
   async deliveryAccepted(order, agentName) {
-    const label = _orderLabel(order);
     return notifyUser(order.customer_id, {
-      title: `✅ Agent accepted — ${_shopNameFromOrder(order)}`,
-      message: `Agent ${agentName} accepted the delivery for ${label}. They'll be on their way soon.`,
+      title: `✅ Agent accepted — ${_shopName(order)}`,
+      message: _buildDeliveryMessage('accepted', order, agentName),
       related_type: 'order',
       related_id: order.id,
       data: {
@@ -300,7 +344,8 @@ const events = {
         orderId: order.id,
         url: `/order/${order.id}`,
         agent_name: agentName,
-        shop_name: _shopNameFromOrder(order),
+        shop_name: _shopName(order),
+        product_label: _productLabel(order),
       },
     });
   },
@@ -309,7 +354,7 @@ const events = {
   async deliveryStatusChanged(order, status, agentName = null) {
     return notifyUser(order.customer_id, {
       title: _deliveryTitle(status, order),
-      message: _deliveryBody(status, order, agentName),
+      message: _buildDeliveryMessage(status, order, agentName),
       related_type: 'order',
       related_id: order.id,
       data: {
@@ -319,7 +364,8 @@ const events = {
         status,
         url: `/order/${order.id}`,
         agent_name: agentName,
-        shop_name: _shopNameFromOrder(order),
+        shop_name: _shopName(order),
+        product_label: _productLabel(order),
         order: { id: order.id, final_amount: order.final_amount },
         cta_label: 'Track delivery',
         cta_url: `/order/${order.id}`,
