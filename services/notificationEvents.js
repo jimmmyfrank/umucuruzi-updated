@@ -80,7 +80,7 @@ const _actionForStatus = (status, order) => {
     case 'processing':
       return `You don't need to do anything — we'll notify you as soon as it's ready.`;
     case 'ready':
-      return `Please pick up your order whenever you're ready.`;
+      return `Please come to our shop to  take  your order whenever you're ready.`;
     case 'in_transit':
       return `Please keep your phone nearby so you don't miss the delivery.`;
     case 'delivered':
