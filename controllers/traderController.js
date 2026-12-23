@@ -9,11 +9,9 @@ const { Op } = require('sequelize');
 const QRCode = require('qrcode');
 const { sendPushNotification } = require('../utils/sendPushNotification');
 
-// ─── Cloudinary-backed upload helper (from middleware/upload.js) ────
 const upload = require('../middleware/upload');
 const { uploadToCloudinary, ROOT_FOLDER } = upload;
 
-// ─── Helper: create in-app notification + send push ────────────────
 const { notifyUser } = require('./notificationController');
 
 const createNotification = async (userId, title, message, data = {}) => {
@@ -26,8 +24,8 @@ const createNotification = async (userId, title, message, data = {}) => {
 
 /* ═══════════════════════════════════════════════════════════════════
    PRODUCT NOTIFICATION HELPERS
-   Sends full product details (image, description, price, shop,
-   deep-link) to every active customer.
+   Rich payload with images + description so the push notification
+   can render an image, title, and description text.
    ═══════════════════════════════════════════════════════════════════ */
 const _fmtPrice = (n) => {
   const num = parseFloat(String(n ?? '0'));
@@ -68,6 +66,7 @@ const _getShopName = async (traderId) => {
   }
 };
 
+/* ─── Rich product changed notification ─── */
 const notifyCustomersProductChanged = async ({ action, product, traderId }) => {
   if (!product) return { sentTo: 0 };
   try {
@@ -84,6 +83,7 @@ const notifyCustomersProductChanged = async ({ action, product, traderId }) => {
     const verb = isCreated ? 'added a new product' : 'updated a product';
     const title = `${emoji} ${shopName} ${verb}`;
 
+    /* Body text: shop, product, price, description (truncated) */
     const shortDesc =
       description.length > 140
         ? description.slice(0, 137).trim() + '…'
@@ -106,6 +106,9 @@ const notifyCustomersProductChanged = async ({ action, product, traderId }) => {
     const customerIds = customers.map((c) => c.id);
     if (customerIds.length === 0) return { sentTo: 0 };
 
+    /* ── RICH PAYLOAD — the app + OS can render this in the
+          notification UI: image, title, description text, and
+          the deep link to the product page. ── */
     const payload = {
       type: 'product',
       related_type: 'product',
@@ -113,6 +116,22 @@ const notifyCustomersProductChanged = async ({ action, product, traderId }) => {
       productId,
       url: `/product/${productId}`,
       action,
+
+      /* Image URLs — first image used as the notification icon/
+         big-picture, full array available for the app UI */
+      image: firstImage,
+      images,
+      image_url: firstImage,        // alias — some clients look for this
+      big_picture: firstImage,      // Android FCM "bigPicture" hint
+      icon: firstImage,             // Android notification icon hint
+
+      /* Text content — display in expanded notification body */
+      title: productName,
+      subtitle: `${price} RWF`,
+      description,
+      short_description: shortDesc,
+
+      /* Full product object — client can render a card */
       product: {
         id: productId,
         name: productName,
@@ -122,6 +141,8 @@ const notifyCustomersProductChanged = async ({ action, product, traderId }) => {
         image: firstImage,
         trader_id: traderId,
         shop_name: shopName,
+        category_id: product.category_id || null,
+        stock_quantity: product.stock_quantity || 0,
       },
     };
 
@@ -144,11 +165,15 @@ const notifyCustomersProductChanged = async ({ action, product, traderId }) => {
   }
 };
 
+/* ─── Rich product removed notification ─── */
 const notifyCustomersProductRemoved = async ({ product, traderId }) => {
   if (!product) return { sentTo: 0 };
   try {
     const shopName = await _getShopName(traderId);
     const productName = product.name || 'A product';
+    const images = _parseImages(product.images);
+    const firstImage = images[0] || null;
+    const description = (product.description || '').trim();
 
     const title = `🗑️ ${shopName} removed a product`;
     const message =
@@ -174,11 +199,18 @@ const notifyCustomersProductRemoved = async ({ product, traderId }) => {
             type: 'product',
             url: `/trader/${traderId}`,
             action: 'removed',
+            image: firstImage,
+            images,
+            image_url: firstImage,
+            description,
             product: {
               id: product.id,
               name: productName,
               trader_id: traderId,
               shop_name: shopName,
+              images,
+              image: firstImage,
+              description,
             },
           },
         }),
@@ -192,7 +224,7 @@ const notifyCustomersProductRemoved = async ({ product, traderId }) => {
   }
 };
 
-/* ─── Helper: haversine distance (km) ─────────────────────────────── */
+/* ─── Helper: haversine distance (km) ─── */
 const getDistanceKm = (lat1, lon1, lat2, lon2) => {
   const R = 6371;
   const dLat = ((lat2 - lat1) * Math.PI) / 180;
@@ -205,9 +237,9 @@ const getDistanceKm = (lat1, lon1, lat2, lon2) => {
   return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 };
 
-// ═══════════════════════════════════════════════════════════════════
-//  PROFILE
-// ═══════════════════════════════════════════════════════════════════
+/* ═══════════════════════════════════════════════════════════════════
+   PROFILE
+   ═══════════════════════════════════════════════════════════════════ */
 exports.getProfile = async (req, res) => {
   try {
     const profile = await TraderProfile.findOne({ where: { user_id: req.user.id } });
@@ -230,9 +262,9 @@ exports.updateProfile = async (req, res) => {
   }
 };
 
-// ═══════════════════════════════════════════════════════════════════
-//  TRADER LOCATION — POST /api/trader/me/location
-// ═══════════════════════════════════════════════════════════════════
+/* ═══════════════════════════════════════════════════════════════════
+   TRADER LOCATION
+   ═══════════════════════════════════════════════════════════════════ */
 exports.updateMyLocation = async (req, res) => {
   try {
     const { latitude, longitude } = req.body;
@@ -250,8 +282,6 @@ exports.updateMyLocation = async (req, res) => {
     const profile = await TraderProfile.findOne({ where: { user_id: req.user.id } });
     if (!profile) return res.status(404).json({ error: 'Trader profile not found' });
 
-    /* Persist decimal columns only if they exist in the model — the handler
-       works with or without the migration applied. */
     const payload = { coordinates: `${lat}, ${lng}` };
     if ('latitude' in profile.rawAttributes) payload.latitude = lat;
     if ('longitude' in profile.rawAttributes) payload.longitude = lng;
@@ -273,9 +303,9 @@ exports.updateMyLocation = async (req, res) => {
   }
 };
 
-// ═══════════════════════════════════════════════════════════════════
-//  PRODUCTS
-// ═══════════════════════════════════════════════════════════════════
+/* ═══════════════════════════════════════════════════════════════════
+   PRODUCTS
+   ═══════════════════════════════════════════════════════════════════ */
 exports.createProduct = async (req, res) => {
   try {
     const { name, description, price, category_id, stock_quantity } = req.body;
@@ -449,9 +479,9 @@ exports.deleteProduct = async (req, res) => {
   }
 };
 
-// ═══════════════════════════════════════════════════════════════════
-//  PRICE TABLE
-// ═══════════════════════════════════════════════════════════════════
+/* ═══════════════════════════════════════════════════════════════════
+   PRICE TABLE
+   ═══════════════════════════════════════════════════════════════════ */
 exports.getPriceTable = async (req, res) => {
   try {
     const items = await PriceTableItem.findAll({
@@ -513,9 +543,9 @@ exports.deletePriceTableItem = async (req, res) => {
   }
 };
 
-// ═══════════════════════════════════════════════════════════════════
-//  ORDERS
-// ═══════════════════════════════════════════════════════════════════
+/* ═══════════════════════════════════════════════════════════════════
+   ORDERS
+   ═══════════════════════════════════════════════════════════════════ */
 exports.getOrders = async (req, res) => {
   try {
     const orders = await Order.findAll({
@@ -646,9 +676,9 @@ exports.assignAgent = async (req, res) => {
   }
 };
 
-// ═══════════════════════════════════════════════════════════════════
-//  LOYAL CUSTOMERS + DASHBOARD
-// ═══════════════════════════════════════════════════════════════════
+/* ═══════════════════════════════════════════════════════════════════
+   LOYAL CUSTOMERS + DASHBOARD
+   ═══════════════════════════════════════════════════════════════════ */
 exports.getLoyalCustomers = async (req, res) => {
   try {
     const loyalties = await Loyalty.findAll({
@@ -702,9 +732,9 @@ exports.getDashboardStats = async (req, res) => {
   }
 };
 
-// ═══════════════════════════════════════════════════════════════════
-//  QR CODE
-// ═══════════════════════════════════════════════════════════════════
+/* ═══════════════════════════════════════════════════════════════════
+   QR CODE
+   ═══════════════════════════════════════════════════════════════════ */
 exports.getTraderQR = async (req, res) => {
   try {
     const traderId = req.user.id;
@@ -721,9 +751,9 @@ exports.getTraderQR = async (req, res) => {
   }
 };
 
-// ═══════════════════════════════════════════════════════════════════
-//  NEARBY TRADERS — public, distance + category + group aware
-// ═══════════════════════════════════════════════════════════════════
+/* ═══════════════════════════════════════════════════════════════════
+   NEARBY TRADERS
+   ═══════════════════════════════════════════════════════════════════ */
 exports.getNearbyTraders = async (req, res) => {
   try {
     const {
@@ -749,7 +779,6 @@ exports.getNearbyTraders = async (req, res) => {
     const maxRadiusKm = parseFloat(radius) || 5;
     const maxLimit = Math.min(parseInt(limit, 10) || 50, 200);
 
-    /* Fetch active traders + their profile */
     const traders = await User.findAll({
       where: { role: 'trader', is_active: true },
       attributes: [
@@ -759,7 +788,6 @@ exports.getNearbyTraders = async (req, res) => {
       include: [{ model: TraderProfile, required: true }],
     });
 
-    /* Group → categories map from business_categories */
     const bizCats = await BusinessCategory.findAll({
       where: { is_active: true },
       attributes: ['name', 'group_name'],
@@ -778,8 +806,6 @@ exports.getNearbyTraders = async (req, res) => {
         .map((r) => String(r.name).toLowerCase().trim());
     };
 
-    /* Distance for each trader — prefers decimal columns if present,
-       falls back to parsing the "lat, lng" coordinates string. */
     const withDistance = traders.map((u) => {
       const plain = u.toJSON();
       const p = plain.TraderProfile || {};
@@ -813,7 +839,6 @@ exports.getNearbyTraders = async (req, res) => {
       };
     });
 
-    /* Filter */
     let filtered = withDistance.filter((t) => t.withinRadius);
 
     if (group) {
@@ -851,7 +876,6 @@ exports.getNearbyTraders = async (req, res) => {
       });
     }
 
-    /* Sort */
     if (sort === 'distance') {
       filtered.sort((a, b) => {
         const da = a.distance_km == null ? Infinity : a.distance_km;
@@ -872,7 +896,6 @@ exports.getNearbyTraders = async (req, res) => {
       );
     }
 
-    /* Facets — category counts + group counts */
     const categoryCounts = {};
     filtered.forEach((t) => {
       const bc = t.TraderProfile?.business_category || 'Other';
@@ -908,9 +931,9 @@ exports.getNearbyTraders = async (req, res) => {
   }
 };
 
-// ═══════════════════════════════════════════════════════════════════
-//  BUSINESS CATEGORIES (public) — ADDED — this was the missing handler
-// ═══════════════════════════════════════════════════════════════════
+/* ═══════════════════════════════════════════════════════════════════
+   BUSINESS CATEGORIES
+   ═══════════════════════════════════════════════════════════════════ */
 exports.getBusinessCategories = async (req, res) => {
   try {
     const cats = await BusinessCategory.findAll({
