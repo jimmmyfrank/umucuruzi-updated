@@ -114,72 +114,6 @@ const computeDiscount = (promo, amount) => {
 };
 
 /* ─────────────────────────────────────────────────────────────────────
-   Celebration helpers — for gorgeous, joy-inducing notifications
-   ───────────────────────────────────────────────────────────────────── */
-
-/** Format money with thousands separators + " RWF" */
-const fmtRwf = (n) => {
-  const num = parseFloat(String(n ?? 0));
-  return `${(isNaN(num) ? 0 : num).toLocaleString('en-US', {
-    maximumFractionDigits: 2,
-  })} RWF`;
-};
-
-/** Friendly status label (e.g. "ready" → "Ready for pickup") */
-const friendlyStatusLabel = (status) => {
-  switch (String(status || '').toLowerCase()) {
-    case 'pending':     return 'Pending';
-    case 'processing':  return 'Being prepared';
-    case 'ready':       return 'Ready';
-    case 'in_transit':  return 'On the way';
-    case 'delivered':   return 'Delivered';
-    case 'cancelled':   return 'Cancelled';
-    default:            return String(status || '').replace(/_/g, ' ');
-  }
-};
-
-/** Emoji for status */
-const statusEmoji = (status) => {
-  switch (String(status || '').toLowerCase()) {
-    case 'pending':     return '⏳';
-    case 'processing':  return '👨‍🍳';
-    case 'ready':       return '✅';
-    case 'in_transit':  return '🚚';
-    case 'delivered':   return '🎉';
-    case 'cancelled':   return '❌';
-    default:            return '📦';
-  }
-};
-
-/** Short friendly status message — celebratory, informative */
-const buildStatusBody = (status, order, extra = {}) => {
-  const label = friendlyStatusLabel(status);
-  const emoji = statusEmoji(status);
-  const amount = fmtRwf(order.final_amount ?? order.total_amount ?? 0);
-
-  switch (String(status || '').toLowerCase()) {
-    case 'processing':
-      return `${emoji} Good news! Your order #${order.id} is being prepared with care right now. We'll let you know the moment it's ready — keep an eye out. Thank you for shopping with us!`;
-
-    case 'ready':
-      return `${emoji} Your order #${order.id} is READY! ${amount} is all it takes to pick it up. We've prepared everything fresh for you — come grab it whenever you're ready. Thanks for your patience!`;
-
-    case 'in_transit':
-      return `${emoji} Your order #${order.id} is on the move! Our delivery agent is bringing it straight to you — expect it any moment. Sit back and relax, we've got this.`;
-
-    case 'delivered':
-      return `${emoji} Delivered! Your order #${order.id} (${amount}) is at your doorstep. Thank you for shopping with Umucuruzi — we hope you love it. If you're happy, please rate the trader — it means the world to them.`;
-
-    case 'cancelled':
-      return `${emoji} Your order #${order.id} has been cancelled. No worries — no charge has been made. If you have any questions, just reach out to the trader. We hope to serve you again soon.`;
-
-    case 'pending':
-    default:
-      return `${emoji} We've received your order #${order.id} (${amount}). The trader will review and confirm it shortly — we'll keep you posted at every step. Thank you for trusting Umucuruzi!`;
-  }
-};
-
-/* ─────────────────────────────────────────────────────────────────────
    POST /orders/validate-promo
    ───────────────────────────────────────────────────────────────────── */
 exports.validatePromoCode = async (req, res) => {
@@ -302,7 +236,7 @@ exports.createOrder = async (req, res) => {
         };
       });
 
-      /* ── Rich items list for notification ── */
+      /* Rich items list for the trader notification */
       const itemsForNotif = items.map((cart) => ({
         product_id: cart.Product.id,
         name: cart.Product.name,
