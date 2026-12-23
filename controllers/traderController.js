@@ -8,6 +8,7 @@ const {
 const { Op } = require('sequelize');
 const QRCode = require('qrcode');
 const { sendPushNotification } = require('../utils/sendPushNotification');
+const events = require('../services/notificationEvents');
 
 // ─── Cloudinary-backed upload helper (from middleware/upload.js) ────
 const upload = require('../middleware/upload');
@@ -30,7 +31,6 @@ const createNotification = async (userId, title, message, data = {}) => {
    - Give a full one-paragraph description
    - Include images, price, shop name
    - Promote a "Save for later" wishlist action
-   - Encourage the customer to tap even if they don't buy right now
    ═══════════════════════════════════════════════════════════════════ */
 const _fmtPrice = (n) => {
   const num = parseFloat(String(n ?? '0'));
@@ -71,7 +71,7 @@ const _getShopName = async (traderId) => {
   }
 };
 
-/* ─── Build one-paragraph marketing copy for a product ─── */
+/* ─── Build one-paragraph marketing copy ─── */
 const _buildProductBlurb = (shopName, productName, price, description) => {
   const desc =
     description && description.length > 0
@@ -81,15 +81,13 @@ const _buildProductBlurb = (shopName, productName, price, description) => {
       : '';
 
   const opening = `${shopName} has something new for you: ${productName} — yours for just ${price} RWF.`;
-
   const blurb = desc ? `${opening} Here's a quick look: ${desc}` : opening;
-
   const closing = `Tap to see the photos and full details — and if it's not for you right now, save it to your wishlist for next time. Never miss a good deal.`;
 
   return `${blurb} ${closing}`;
 };
 
-/* ─── Rich product changed notification (marketing style) ─── */
+/* ─── Rich product changed notification ─── */
 const notifyCustomersProductChanged = async ({ action, product, traderId }) => {
   if (!product) return { sentTo: 0 };
   try {
@@ -123,15 +121,11 @@ const notifyCustomersProductChanged = async ({ action, product, traderId }) => {
       productId,
       url: `/product/${productId}`,
       action,
-
-      /* Image fields */
       image: firstImage,
       images,
       image_url: firstImage,
       big_picture: firstImage,
       icon: firstImage,
-
-      /* Text fields */
       title: productName,
       subtitle: `${price} RWF`,
       description,
@@ -139,15 +133,11 @@ const notifyCustomersProductChanged = async ({ action, product, traderId }) => {
         description.length > 140
           ? description.slice(0, 137).trim() + '…'
           : description,
-
-      /* Wishlist / save-for-later */
       can_wishlist: true,
       wishlist_url: `/wishlist/add/${productId}`,
       wishlist_label: 'Save for later ❤️',
       cta_label: 'View product',
       cta_url: `/product/${productId}`,
-
-      /* Full product object */
       product: {
         id: productId,
         name: productName,
@@ -258,7 +248,7 @@ const notifyCustomersProductRemoved = async ({ product, traderId }) => {
   }
 };
 
-/* ─── Helper: haversine distance (km) ─── */
+/* ─── Haversine distance (km) ─── */
 const getDistanceKm = (lat1, lon1, lat2, lon2) => {
   const R = 6371;
   const dLat = ((lat2 - lat1) * Math.PI) / 180;
@@ -645,14 +635,13 @@ exports.updateOrderStatus = async (req, res) => {
 
     await transaction.commit();
 
-    const title = `Order #${order.id} updated`;
-    const message = `Your order status is now: ${status.replace('_', ' ').toUpperCase()}`;
-    await createNotification(order.customer_id, title, message, {
-      orderId: order.id,
-      kind: 'order_status',
-      status,
-      url: `/orders/${order.id}`,
-    });
+    /* Celebratory status notification — uses the events module
+       (rich copy + emoji + CTA) instead of a generic message. */
+    try {
+      await events.orderStatusChanged(order, status);
+    } catch (e) {
+      console.warn('[updateOrderStatus] notify error:', e.message);
+    }
 
     res.json({ message: 'Order status updated', order });
   } catch (err) {
@@ -692,16 +681,12 @@ exports.assignAgent = async (req, res) => {
       });
     }
 
-    await createNotification(
-      agent_id,
-      `New delivery assigned`,
-      `You have been assigned to deliver order #${order.id}.`,
-      {
-        orderId: order.id,
-        kind: 'delivery_assigned',
-        url: `/orders/${order.id}`,
-      },
-    );
+    /* Celebratory delivery-assignment notification */
+    try {
+      await events.deliveryAssigned(order, agent_id);
+    } catch (e) {
+      console.warn('[assignAgent] notify error:', e.message);
+    }
 
     res.json({ message: 'Agent assigned successfully', order });
   } catch (err) {
