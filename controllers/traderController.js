@@ -82,9 +82,7 @@ const _buildProductBlurb = (shopName, productName, price, description) => {
 
   const opening = `${shopName} has something new for you: ${productName} — yours for just ${price} RWF.`;
 
-  const blurb = desc
-    ? `${opening} Here's a quick look: ${desc}`
-    : opening;
+  const blurb = desc ? `${opening} Here's a quick look: ${desc}` : opening;
 
   const closing = `Tap to see the photos and full details — and if it's not for you right now, save it to your wishlist for next time. Never miss a good deal.`;
 
@@ -108,7 +106,6 @@ const notifyCustomersProductChanged = async ({ action, product, traderId }) => {
     const verb = isCreated ? 'added a new product' : 'updated a product';
     const title = `${emoji} ${shopName} ${verb}`;
 
-    /* ── One-paragraph marketing body ── */
     const message = _buildProductBlurb(shopName, productName, price, description);
 
     const customers = await User.findAll({
@@ -119,7 +116,6 @@ const notifyCustomersProductChanged = async ({ action, product, traderId }) => {
     const customerIds = customers.map((c) => c.id);
     if (customerIds.length === 0) return { sentTo: 0 };
 
-    /* ── Rich data payload — everything the app needs ── */
     const payload = {
       type: 'product',
       related_type: 'product',
@@ -144,10 +140,7 @@ const notifyCustomersProductChanged = async ({ action, product, traderId }) => {
           ? description.slice(0, 137).trim() + '…'
           : description,
 
-      /* ── WISHLIST / SAVE-FOR-LATER fields ──
-         The notification can offer a "Save for later" button. The app
-         reads `can_wishlist` + `wishlist_url` and renders a wishlist
-         action inside the notification card / in-app banner. */
+      /* Wishlist / save-for-later */
       can_wishlist: true,
       wishlist_url: `/wishlist/add/${productId}`,
       wishlist_label: 'Save for later ❤️',
@@ -188,7 +181,7 @@ const notifyCustomersProductChanged = async ({ action, product, traderId }) => {
   }
 };
 
-/* ─── Rich product removed notification (marketing style) ─── */
+/* ─── Rich product removed notification ─── */
 const notifyCustomersProductRemoved = async ({ product, traderId }) => {
   if (!product) return { sentTo: 0 };
   try {
@@ -200,7 +193,6 @@ const notifyCustomersProductRemoved = async ({ product, traderId }) => {
 
     const title = `🗑️ ${shopName} removed a product`;
 
-    /* One-paragraph body */
     const descSnippet =
       description.length > 0
         ? description.length > 140
@@ -980,4 +972,11 @@ exports.getBusinessCategories = async (req, res) => {
   try {
     const cats = await BusinessCategory.findAll({
       where: { is_active: true },
-      order:
+      order: [['sort_order', 'ASC']],
+    });
+    res.json(cats);
+  } catch (err) {
+    console.error('getBusinessCategories error:', err);
+    res.status(500).json({ error: err.message });
+  }
+};
