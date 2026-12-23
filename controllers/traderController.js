@@ -27,10 +27,6 @@ const createNotification = async (userId, title, message, data = {}) => {
 
 /* ═══════════════════════════════════════════════════════════════════
    PRODUCT NOTIFICATION HELPERS
-   Marketing-style notifications that:
-   - Give a full one-paragraph description
-   - Include images, price, shop name
-   - Promote a "Save for later" wishlist action
    ═══════════════════════════════════════════════════════════════════ */
 const _fmtPrice = (n) => {
   const num = parseFloat(String(n ?? '0'));
@@ -71,7 +67,6 @@ const _getShopName = async (traderId) => {
   }
 };
 
-/* ─── Build one-paragraph marketing copy ─── */
 const _buildProductBlurb = (shopName, productName, price, description) => {
   const desc =
     description && description.length > 0
@@ -87,7 +82,6 @@ const _buildProductBlurb = (shopName, productName, price, description) => {
   return `${blurb} ${closing}`;
 };
 
-/* ─── Rich product changed notification ─── */
 const notifyCustomersProductChanged = async ({ action, product, traderId }) => {
   if (!product) return { sentTo: 0 };
   try {
@@ -171,7 +165,6 @@ const notifyCustomersProductChanged = async ({ action, product, traderId }) => {
   }
 };
 
-/* ─── Rich product removed notification ─── */
 const notifyCustomersProductRemoved = async ({ product, traderId }) => {
   if (!product) return { sentTo: 0 };
   try {
@@ -635,10 +628,47 @@ exports.updateOrderStatus = async (req, res) => {
 
     await transaction.commit();
 
-    /* Celebratory status notification — uses the events module
-       (rich copy + emoji + CTA) instead of a generic message. */
+    /* ✅ Reload the order with customer, trader+shop, and items+products
+       so the notification can include:
+         - the customer's name (from users.full_name)
+         - the shop name (from trader_profiles.shop_name)
+         - the product names (from products.name)
+    */
+    let fullOrder = order;
     try {
-      await events.orderStatusChanged(order, status);
+      const loaded = await Order.findByPk(order.id, {
+        include: [
+          {
+            model: User,
+            as: 'customer',
+            attributes: ['id', 'full_name', 'username'],
+          },
+          {
+            model: User,
+            as: 'trader',
+            attributes: ['id', 'full_name', 'username'],
+            include: [
+              { model: TraderProfile, attributes: ['shop_name'] },
+            ],
+          },
+          {
+            model: OrderItem,
+            include: [
+              { model: Product, attributes: ['id', 'name'] },
+            ],
+          },
+        ],
+      });
+      if (loaded) fullOrder = loaded.toJSON();
+    } catch (e) {
+      console.warn('[updateOrderStatus] reload failed:', e.message);
+    }
+
+    /* Celebratory status notification — with full customer + shop +
+       product context for the "Dear <name>, your order of <product>
+       from <shop> is <status> + <action>" message. */
+    try {
+      await events.orderStatusChanged(fullOrder, status);
     } catch (e) {
       console.warn('[updateOrderStatus] notify error:', e.message);
     }
@@ -681,7 +711,6 @@ exports.assignAgent = async (req, res) => {
       });
     }
 
-    /* Celebratory delivery-assignment notification */
     try {
       await events.deliveryAssigned(order, agent_id);
     } catch (e) {
