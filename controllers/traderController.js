@@ -9,9 +9,11 @@ const { Op } = require('sequelize');
 const QRCode = require('qrcode');
 const { sendPushNotification } = require('../utils/sendPushNotification');
 
+// ─── Cloudinary-backed upload helper (from middleware/upload.js) ────
 const upload = require('../middleware/upload');
 const { uploadToCloudinary, ROOT_FOLDER } = upload;
 
+// ─── Helper: create in-app notification + send push ────────────────
 const { notifyUser } = require('./notificationController');
 
 const createNotification = async (userId, title, message, data = {}) => {
@@ -24,8 +26,11 @@ const createNotification = async (userId, title, message, data = {}) => {
 
 /* ═══════════════════════════════════════════════════════════════════
    PRODUCT NOTIFICATION HELPERS
-   Rich payload with images + description so the push notification
-   can render an image, title, and description text.
+   Marketing-style notifications that:
+   - Give a full one-paragraph description
+   - Include images, price, shop name
+   - Promote a "Save for later" wishlist action
+   - Encourage the customer to tap even if they don't buy right now
    ═══════════════════════════════════════════════════════════════════ */
 const _fmtPrice = (n) => {
   const num = parseFloat(String(n ?? '0'));
@@ -66,7 +71,27 @@ const _getShopName = async (traderId) => {
   }
 };
 
-/* ─── Rich product changed notification ─── */
+/* ─── Build one-paragraph marketing copy for a product ─── */
+const _buildProductBlurb = (shopName, productName, price, description) => {
+  const desc =
+    description && description.length > 0
+      ? description.length > 180
+        ? description.slice(0, 177).trim() + '…'
+        : description
+      : '';
+
+  const opening = `${shopName} has something new for you: ${productName} — yours for just ${price} RWF.`;
+
+  const blurb = desc
+    ? `${opening} Here's a quick look: ${desc}`
+    : opening;
+
+  const closing = `Tap to see the photos and full details — and if it's not for you right now, save it to your wishlist for next time. Never miss a good deal.`;
+
+  return `${blurb} ${closing}`;
+};
+
+/* ─── Rich product changed notification (marketing style) ─── */
 const notifyCustomersProductChanged = async ({ action, product, traderId }) => {
   if (!product) return { sentTo: 0 };
   try {
@@ -83,20 +108,8 @@ const notifyCustomersProductChanged = async ({ action, product, traderId }) => {
     const verb = isCreated ? 'added a new product' : 'updated a product';
     const title = `${emoji} ${shopName} ${verb}`;
 
-    /* Body text: shop, product, price, description (truncated) */
-    const shortDesc =
-      description.length > 140
-        ? description.slice(0, 137).trim() + '…'
-        : description;
-
-    const lines = [
-      `Shop: ${shopName}`,
-      `Product: ${productName}`,
-      `Price: ${price} RWF`,
-    ];
-    if (shortDesc) lines.push(`About: ${shortDesc}`);
-    lines.push(`View: /product/${productId}`);
-    const message = lines.join('\n');
+    /* ── One-paragraph marketing body ── */
+    const message = _buildProductBlurb(shopName, productName, price, description);
 
     const customers = await User.findAll({
       attributes: ['id'],
@@ -106,9 +119,7 @@ const notifyCustomersProductChanged = async ({ action, product, traderId }) => {
     const customerIds = customers.map((c) => c.id);
     if (customerIds.length === 0) return { sentTo: 0 };
 
-    /* ── RICH PAYLOAD — the app + OS can render this in the
-          notification UI: image, title, description text, and
-          the deep link to the product page. ── */
+    /* ── Rich data payload — everything the app needs ── */
     const payload = {
       type: 'product',
       related_type: 'product',
@@ -117,21 +128,33 @@ const notifyCustomersProductChanged = async ({ action, product, traderId }) => {
       url: `/product/${productId}`,
       action,
 
-      /* Image URLs — first image used as the notification icon/
-         big-picture, full array available for the app UI */
+      /* Image fields */
       image: firstImage,
       images,
-      image_url: firstImage,        // alias — some clients look for this
-      big_picture: firstImage,      // Android FCM "bigPicture" hint
-      icon: firstImage,             // Android notification icon hint
+      image_url: firstImage,
+      big_picture: firstImage,
+      icon: firstImage,
 
-      /* Text content — display in expanded notification body */
+      /* Text fields */
       title: productName,
       subtitle: `${price} RWF`,
       description,
-      short_description: shortDesc,
+      short_description:
+        description.length > 140
+          ? description.slice(0, 137).trim() + '…'
+          : description,
 
-      /* Full product object — client can render a card */
+      /* ── WISHLIST / SAVE-FOR-LATER fields ──
+         The notification can offer a "Save for later" button. The app
+         reads `can_wishlist` + `wishlist_url` and renders a wishlist
+         action inside the notification card / in-app banner. */
+      can_wishlist: true,
+      wishlist_url: `/wishlist/add/${productId}`,
+      wishlist_label: 'Save for later ❤️',
+      cta_label: 'View product',
+      cta_url: `/product/${productId}`,
+
+      /* Full product object */
       product: {
         id: productId,
         name: productName,
@@ -165,7 +188,7 @@ const notifyCustomersProductChanged = async ({ action, product, traderId }) => {
   }
 };
 
-/* ─── Rich product removed notification ─── */
+/* ─── Rich product removed notification (marketing style) ─── */
 const notifyCustomersProductRemoved = async ({ product, traderId }) => {
   if (!product) return { sentTo: 0 };
   try {
@@ -176,9 +199,24 @@ const notifyCustomersProductRemoved = async ({ product, traderId }) => {
     const description = (product.description || '').trim();
 
     const title = `🗑️ ${shopName} removed a product`;
-    const message =
-      `${productName} is no longer available at ${shopName}. ` +
-      `Tap to browse other products from this shop.`;
+
+    /* One-paragraph body */
+    const descSnippet =
+      description.length > 0
+        ? description.length > 140
+          ? description.slice(0, 137).trim() + '…'
+          : description
+        : '';
+
+    const parts = [
+      `${productName} from ${shopName} is no longer available.`,
+      descSnippet
+        ? `If you had your eye on it, here's what it was: ${descSnippet}`
+        : '',
+      `Browse other great products from ${shopName} — and save your favourites to the wishlist so you don't miss out next time.`,
+    ].filter(Boolean);
+
+    const message = parts.join(' ');
 
     const customers = await User.findAll({
       attributes: ['id'],
@@ -203,6 +241,10 @@ const notifyCustomersProductRemoved = async ({ product, traderId }) => {
             images,
             image_url: firstImage,
             description,
+            cta_label: 'Visit shop',
+            cta_url: `/trader/${traderId}`,
+            wishlist_label: 'Browse shop',
+            wishlist_url: `/trader/${traderId}`,
             product: {
               id: product.id,
               name: productName,
@@ -938,11 +980,4 @@ exports.getBusinessCategories = async (req, res) => {
   try {
     const cats = await BusinessCategory.findAll({
       where: { is_active: true },
-      order: [['sort_order', 'ASC']],
-    });
-    res.json(cats);
-  } catch (err) {
-    console.error('getBusinessCategories error:', err);
-    res.status(500).json({ error: err.message });
-  }
-};
+      order:
